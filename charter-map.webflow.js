@@ -135,6 +135,12 @@ const regionsAt=(place,regions)=>regions.filter(r=>r.members.some(m=>(Array.isAr
 // The smallest minimum for a place (a destination id or a region's members); the default without regions.
 const minNightsFor=(place, regions=[])=>{const ids=place==null?[]:regionsAt(place,regions).map(r=>r.id);
   return ids.length?Math.min(...ids.map(regionMinNights)):MIN_NIGHTS_DEFAULT;};
+// The minimum stay for dates a guest picks: the place's minimum, raised over Christmas or New Year (FESTIVE_NIGHTS). Free
+// windows show the place's minimum only; the festive rule is judged on the picked dates (Fable review 5, 2 Dec 2026).
+function stayMinimum(from, to, place, regions=[]) {
+  const base=minNightsFor(place,regions),festive=festiveMinimum(from,to);
+  return {nights:Math.max(base,festive),festive:festive>base?festive:0};
+}
 // A sailing's minimum: the rules matching its regions, route and activity (smallest wins), raised for Christmas/New Year.
 function tripMinNights(trip, regions=[]) {
   const ids=regionsAt(trip.locations,regions).map(r=>r.id);
@@ -564,10 +570,10 @@ function scheduleEntries(trips, options={}, today=dateKey(), extra={}) {
     if(run)run.end=key;else windows.push(run={start:key,end:key});
   });
   // `near`: places of the voyages either side, where the boat is; `nights`: the whole window (Infinity when nothing follows).
-  const open=w=>{const {nights,before,after,end:windowEnd}=freeWindow(w.start,today,{trips,...extra});
+  const open=w=>{const {nights,before,after}=freeWindow(w.start,today,{trips,...extra});
     const region=boatRegion({...w,before,after},{movements:extra.movements,ports:extra.ports,regions:extra.regions||[]});
-    // Festive minimum over the whole free window (it may run on past the month shown).
-    const minNights=Math.max(region?regionMinNights(region):MIN_NIGHTS_DEFAULT,festiveMinimum(w.start,windowEnd||`${+w.start.slice(0,4)+1}-12-31`));
+    // The region's minimum; the festive minimum belongs to the dates a guest picks (stayMinimum), not to the whole window.
+    const minNights=region?regionMinNights(region):MIN_NIGHTS_DEFAULT;
     return {kind:'open',state:'available',...w,days:dayNumber(w.end)-dayNumber(w.start)+1,dates:datesLabel(w.start,w.end),title:OPEN_ENTRY_TITLE,region,minNights,
       nights,near:[...new Set([before,after].flatMap(v=>v?.locations||[]))]};};
   return [...filterSailings(trips,options,today).sailings.map(trip=>({kind:'sailing',state:isOpen(trip)?'available':'booked',start:trip.start,end:trip.end,trip})),
@@ -717,6 +723,7 @@ const MOVEMENTS = movementsFromRows(MOVEMENT_ROWS);
 const SEA={w:384,h:216,land:'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMB/jgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAID//wEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAID//wMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAID//wcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD//w8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD+/w8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD8/z8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAD4/z8AAAAAAAAAAAAAAAAAAAAAAP8HAAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAAADw/z8AAAAAAAAAAAAAAAAAAAAAgP8fAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAADg/38AAAAAAAAAAAAcAAAAAAAAwP//AAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAADA//8BAAAAAAAAAAAcAAAAAAAA4P8/AAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAACA//8BAAAAAAAAAAAYAAAAAAAA4P9/AAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAA//8HAAAAAAAAAAAYAAAAAAAA4P9/AAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAA+P8fAAAAAAAAAAAAAAAAAAAA4P8fAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAA8P9/AAAAAAAAAAAAAAAAAAAA4P8/AAAAAAAAABgAAAAAAAAAAAAAAAAAAAAAAAAA4P//AAAAAAAAEAAAAAAAAAAA4P8/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwP//AwAAAAAAEAAAAAAAAAAA4P8PAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwP//BwAAAAAAAAAAAAAAAAAA4P8fAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgP//BwAAAAAAAQAAAQAAAAAA/P8/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAP/+BwAAAAAAAAAAAAAAAAAA/P8/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcAP7/HwAAAAAAAAAAAAAAAAAA/P9/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABwAP7/PwAAAAAAAAAAAAAAAAAA/P//AAAAAAAAAAAAAAwAAAAAAAAAAAAAAAAAAADAAP73PwAAAAAAAAAAAAAAAAAA/v//AQAAAAAAAAAAAA4AAAAAAAAAAAAAAAAAAACAAP7/fwwAAAAAAAAAAAAAAAAA////AQAAAAAAAAAAAA8AAAAAAAAAAAAAAAAAAAAAYPD//x4AAAAAAAAAAAAAAACA////AAAAAAAAAAAAQA4AAAAAAAAAAAAAAAAAAAAAAMD//78BAAAAAAAAQAAAAACA////AAAAAAAAAAAAYAYAAAAAAAAAAAAAAAAAAAAAAAD///8BAAAAAAAAYAAAAAAA////AAAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAD+//8BAAAAAAAAcAAAAACA////AQAAAAAAAAAAeAAAAAAAAAAAAAAAAAAAAAAAAAD8//8DAAAAAAAAcAAAAADA////AwAAAAAAwAAAeAAAAAAAAAAAAAAAAAAAAAAAAAD+//9/AAAAAAAA+AAA8APA////BwAAAAAAwAEAeAwAAAAAAAAAAAAAAAAAAAAA4AD8//9/AAAAAAAA/AEA+Af/////HwAAAAAA8AEAeB8AAAAAAAAAAAAAAAAAAAAA4AH8//9/AAAAAAAA/AMA+L//////PwDABwAA8AAAfB8AAAAAAAAAAAAAAAAAAAAAwAP4//9/AuwAAAAA/g8A/v//////fwDADwAA/AAAPA8AAAAAAAAAAAAAAAAAAAAAgAf4////D+4AAAAA/h/+/////////wDA/wMAfgAA3A8AAAAAAAAAAAAAAAAAAAAAAAf4////T9oAAAAA/v///////////wDk/7+fPwAA2AMAAAAAAAAAAAAAAAAAAAAAAAbw////T5AAAAAA/v////////9/AAD+////HwAA+gEAAAAAAAAAAAAAAAAAAAAAAAbw////FwAAAAAA/v////////8/AAD/////DwAA+AMAAAAAAAAAAAAAAAAAAAAAAADw////fwAAAAAA/v////////8/AAD/////BwAA+A8AAAAAAAAAAAAAAAAAAAAAAADw/////wAAAAAA/v////////8fAIAHAAD+AwAAMAwAAAAAAAAAAAAAAAAAAAAAAADg/////wEAAAAA/P////////8fAIADAAAAAAAAMAAAAAAAAAAAAAAAAAAAAAAAAACD/////8EAAAAA+P////////8fAIABAAAAAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAA/v///8EAAAAA+P////////8fAKABAAAAAAAAMAAAEAAAAAAAAAAAAAAAAAAAAMAA/v//f8ABAAAA+P////////8PAOAAAAAAAAAAMAAE/gAAAAAAAAAAAAAAAAAAAIAA/P///8EDAAAA/P////////8PAMAAAAIAAAAAcQAA/wEAAAAAAAAAAAAAAAAAAIAA+P///0EAAAAA+P////////8fAMABgAEAAAAAbwAAeAAPAAAAAAAAAAAAAAAAAMAA+P//f2AAAAAA+P////////8fAMABYAAAAAAAzwAACIB/AAAAAAAAAAAAAAAAAAAA8P//PyAAAAAA8P////////8fAMABAMAHAAAAjgAAAOD/AAAAAAAAAAAAAAAAAAAA4P//fwAAAAAA8P////////8fAOABAOwHAAAAPwEAAP7/PwAeAAAAAAAAAAAAAAAAwP///wAAAAAA8P////////8PAPADEP4HAAAAAAIAHP//PwA4AAAAAAAAAAAAAAAGwP///w8AAAAAwP////////8DAPAP+D8CAAAAAAAAcP//PxBwAAAAAAAAAAAAAAAOwP///z8AAAAA4P7///////8BAPgf/B8AAAAAAAAwcP//fwDwAAAAAAAAAAAAAAAOgP///z8AAAAAYP7///////8AAPgf/s8PAAAACAAA8P//fwAAAAAAAAAAAAAAAAAeAP///z8AAAAAAPz//////z8AAPj//88PAAAAOAAAwP//fwAAAAAAAAAAAAAAAAAcAP///z8AAgAAAPz//////x8AAPz//8cKAAAAfAAAAPz/fwAAABgAAAAAAAAAAAA8AP7//3/gBwAAAPz//////x8AAPz//wAIDAAA/AAAAOD/PwB+AD8AAAAAAAAAAAAwAP7//3/gBwAAAP7//////w8AAPj/PwAA/AUAAADgA8D//wDwz/8BAAAAAAAAAAAAAPz////wDwAAAPz//////w8AAPj/NwAA/v0AAADwA8D/fwAAwf8HAAAAAAAAAAAAAPz////zDwAAAPz//////w8AAPz/DwAADEAAAACAAcD/fwEAgP8fAAAAAAAAAAAAAfz///8DDwAAAPz//////x8AAP7/HwAAAEAAAAAAAID/fwAA8P8/AAAAAAAAAAAAA/z///8DDgAAAPj//////x8AAP7/PwAAAEAAAAAAAAAAcAAA//8/AAAAAAAAAAAAAPj///9/HgAAAPj//////x8AAP7/fwAAAIAAAAAAAACA8AAA//8/AAAAAAAAAAAACPD//////AEBAPj//////x8AAP///wAAAAAAAAAAAADA/waA//8/AAAAAAAAAAAAGOD//////YAPAPj//////w8AgP+//wAAAAAAAAAAAIDn/wfA//8/AAAAAAAAAAAAMMD/////fYAPAPD//////w8AwP8P/wEAAAAAAEAOAMD//wfg//8/AAAAAAAAAAAAYMD/////86EPANj//////wcAgP8H/wMAAAAAgP8/AMD//x/g//8/AAAAAAAAAAAAYID/////x4APAAAG//3//wcAgP8D/wMAAAAYgP//AwD+/w/w//8/AAAAAAAAAAAAQAD/////B4AEAAAA//n//wcAgP8H/wcAAID/UP//BwD4/x/8//8/AAAAAAAAAAAAAAD+////BwAAAAAA/8D//wcAgP+H/wcAAID/SN7/DwD4/z/8//8/AAAAAAAAAAAAAAD8////AwAAAAAAI8D4/w8AgP+H/wMAAID/QQzEHwDg//////8/AAAAAAAAAAAAAAD4////AQAAAAAAAADg/w8AAPCH/wMBAAD/AR8AHwDg+/////8/AAAAAAAAAAAAAADg////AQAAAAAAAADAfwYAAPAP/wcAAAD+wAEAHADw8/////8/AAAAAAAAAAAAAADg////AwAAAAAAAADAHwYAAPAH/g8AAAAwAAAAEADw4/////8/AAAAAAAAAAAAAADg////AwAAAAAAAADABwYAAOAH/B8AAAAAAwAAAADwwf////8/AAAAAAAAAAAAAADA////AQAAAAAAAADAAQAAAOAH8N8DAAAAAAAAAABgAPj///8/AAAAAAAAAAAAAACA////AQAAAAAAAAAAAAAAAOAH8P8BAAAAAAAAAAAAAPj///8/AAAAAAAAAAAAAAAA/v//AQAAAAAAAAAAAAAAAOAH8H8AAAAAAAAIAAAAAOD///8/AAAAAAAAAAAAAAAA/P//AwAAAAAAAAAAAAAAAOAH8K8BAAAAAABMAAAAAID///8/AAAAAAAAAAAAAAAA+P//AwAAAAAAAAAAAAAAAOAH8MEBAAAAAABkAAAAAADA//8/AAAAAAAAAAAAAAAA4P//AwAAAAAAAAAAAAAAAPAH8PgBAAAAAAB+AAAAAAAA//8/AAAAAAAAAAAAAAAAwP//AwAAAAAAAAAAAAAAAPAH4PwAAAAAAAAAAAAAAAAA/P8/AAAAAAAAAAAAAAAAAP//AwAAAAAAAAAAAAAAAPAHAPwAAAAAAAAAAAAAAAAAwP8/AAAAAAAAAAAAAAAAAP7/AQAAAAAAAAAAAAAAAPADgNwAAAAAAAAAAAAAAAAAAP8/AAAAAAAAAAAAAAAAAPz/AQAAAAAAAAAAAAAAAPgHwPwBAAAAAAAAAAAAAAAAAPw/AAAAAAAAAAAAAAAAAPj/AQAAAAAAAAAAAAAAAPgHwPwRAAAAAAAAAAAAAAAAAPg/AAAAAAAAAAAAAAAAAPD/AQAAAAAAAAAAAAAAAPgPgHAgAAAAAAAAAABAAAQAAOA/AAAAAAAAAAAAAAAQAODOAQAAAAAAAAAAAAAAAHAAAHAAAAAAAAAAAABYAA4AAMA/AAAAAAAAAAAAAAAAAMCMAQAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAogA8AAMA/AAAAAAAAAAAAAAAAAIAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAoAA8AAIA/AAAAAAAAAAAAAAAAAAAAPBwAAAAAAAAAAAAAAAAYAAAAAAAAAAAAAAAAAA8AAAA/AAAAAAAAAAAAAAAAAAAA/j8AAAAAAAAAAAAAAAAYAAAAAAAAAAAAAAAAgA8AAAA/AAAAAAAAAAAAAAAAAAAA/v8TAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAwA8AAAA/AAAAAAAAAAAAAAAAAAAA/v8/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgBcAAAA+AAAAAAAAAAAAAAAAAAAA//8/AIADAAAAAAAAAAAAAAAAAAAAAAAAAAAAwA8AAAA8AAAAAAAAAAAAAAAAAACQ//9/AIAnAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAsAAAA4AAAAAAAAAAAAAAAAAADg////AMD/AAAAAAAAAAAAAAAAAAAAAAAAAAQAwAEAAAA8AAAAAAAAAAAAAAAAAACA+P///+3/P/8DGAAAAAAAAAAAAAAAAAAAAAAAgAAAAAA8AAAAAAAAAAAAAAAAAAAA4P////////8DCAAAAAAgAAAAAAAAAAAAAAAAAAAAAAA8AAAAAAAAAAAAAAAAAAAAwP////////8AgAAAAAAgAAAAAAAAAAgAADgAAAAAAAAwAAAAAAAAAAAAAAAAAAAA4P///////wAAAAAAAAAAAAAAAAAAAAAAAAwAAAAAAAA4AAAAAAAAAAAAAAAAAAAAwP///////wAAAAAAAAAAAAAAAAAAAAAAAA4AAAAAAAAgAAAAAAAAAAAAAAAAAAAAAOD//////wAAAAAAAAAAAAAAAAAAAAAAIA8AAAAAAIAvAAAAAAAAAAAAAAAAAAAAAID//////wMCAAAAAAAAAAAAAAAcAAAAwAcAAAAAAOA/AAAAAAAAAAAAAAAAAAAAAAA84v////8fAAAAAAAAAAAAAMAfAAAAgAMAAAAAAPA/AAAAAAAAAAAAAAAAAAAAAAAAAP7///8fAAAAAAAAAAAAAMAHAAAYgAEAAAAAAPA/AAAAAAAAAAAAAAAAAAAAAAAAAPD///8fAAAAAAAAAAAAAAAAAAAQAAAAAAAAAPg/AAAAAAAAAAAAAAAAAAAAAAAAAMD///9/HwDgAwAAAEAA+AAA4AAAQAAAAAAAAPgfAAAAAAAAAAAAAAAAAAAAAAAAAADo///vPzzQswA8AMA7/gAAAAAAIAAAAAAAAPwfAAAAAAAAAAAAAAAAAAAAAAAAAAAA4PHPPz6W/wH/AXCfPQAAAAAAAAAAAAAAAIQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAPHj5//pn/9/EMAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwBL5//uv//x8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABJ///8D//wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMz/AACAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAbAAAAAAAA4AEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAA+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8BAADA/wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8DAADgfwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8fAADgfwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOAfAADgPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA/AADwHwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/AADgDwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+AAD8AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'};
 
 
+const PHONE_MAX=1023;
 const escapeHTML=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const safeUrl=value=>{try{const url=new URL(value,location.href);return ['https:','http:'].includes(url.protocol)?escapeHTML(url.href):'';}catch{return '';}};
 // Same markup as kudanil.com/bespoke-expeditions `.bes-map-location-ic` (location glyph inside a 2px-radius box).
@@ -741,12 +748,12 @@ const calendarGlyph='<svg class="ke-cal-ic" viewBox="0 0 16 16" aria-hidden="tru
 // Lead with what is available (owner, 2 Dec 2026): the key names green only; other days are plain and say why on hover or tap.
 const legend='<div class="ke-legend"><span><i class="available"></i>Available</span></div>';
 // The month calendar (2 Dec 2026, owner: bring the calendar back; pattern ported from Airbnb's listing calendar): month left,
-// arrows right, the grid, then a two-colour key under it.
-const calendarFrame=(id,grid)=>`<div class="ke-calendar-top"><h3 class="ke-month" aria-live="polite"></h3>
+// the key beside the month name, arrows right, then the grid.
+const calendarFrame=(id,grid)=>`<div class="ke-calendar-top"><h3 class="ke-month" aria-live="polite"></h3>${legend}
     <button type="button" class="ke-calendar-arrow" data-step="-1" aria-label="Previous month"><svg viewBox="0 0 8 12" aria-hidden="true"><path d="M6.5 1 1.5 6l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <button type="button" class="ke-calendar-arrow" data-step="1" aria-label="Next month"><svg viewBox="0 0 8 12" aria-hidden="true"><path d="M1.5 1l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <button type="button" class="ke-cal-toggle" aria-expanded="false" aria-controls="${id}">${calendarGlyph}<span>Calendar</span></button></div>
-  <div class="ke-calendar-body" id="${id}">${grid}${legend}</div>`;
+  <div class="ke-calendar-body" id="${id}">${grid}</div>`;
 // The live kudanil.com/bespoke-expeditions artwork (traced to 3840x1400 SVGs: land, plus one bronze overlay per region in the same
 // frame) placed in the 1920x1080 map units that pins, ports and the sea mask use.
 const LAND_ART={x:52,y:216,width:1820.16,height:663.6};
@@ -755,7 +762,6 @@ const LAND_ART={x:52,y:216,width:1820.16,height:663.6};
 const LAND_BOUNDS=[{x:LAND_ART.x,y:LAND_ART.y},{x:LAND_ART.x+LAND_ART.width*3764.2/3840,y:LAND_ART.y+LAND_ART.height}];
 const REGION_ART=['mentawai-islands','komodo-beyond','banda-spice-island','raja-ampat-papua'];
 const MONTHS_SHORT=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-const shiftKey=(key,{days=0,months=0})=>{const d=new Date(`${key}T00:00:00Z`);d.setUTCMonth(d.getUTCMonth()+months);d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);};
 // "1 available trip", "3 trips": the guest's words (owner, 2 Dec 2026: never "sailings", "open", "crossings").
 const tripCount=(n,kind='')=>`${n} ${kind}${n===1?'trip':'trips'}`;
 const MONTHS_LONG=['January','February','March','April','May','June','July','August','September','October','November','December'];
@@ -799,7 +805,7 @@ async function mountCharterMap(root,options={}) {
   }
   function monthState(ids) {
     const s=periodSummary(trips,{ids,month:rangeMonth,...filters},dateKey(),dayInfo),m=MONTHS_LONG[rangeMonth.month];
-    return {open:s.sailings+s.openWindows>0,label:s.sailings?`${tripCount(s.sailings,'available ')} in ${m}`:s.openWindows?`Available for private charter in ${m}`:`No available trips in ${m}`};
+    return {open:s.sailings+s.openWindows>0,label:s.sailings?`${tripCount(s.sailings,'available ')} in ${m}`:s.openWindows?`Available for private charter in ${m}`:''};
   }
   const regionWords=region=>regionState(region).label;
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
@@ -812,6 +818,8 @@ async function mountCharterMap(root,options={}) {
   let selection=[null];
   // Free map: cached zoom limits (cleared when the layout changes), a fling in progress, and whether the visitor moved the map.
   let lim=null,fling=null,free=false;
+  // Phones open on all of Indonesia, then one flight lands on the start view (Fable review 8); `opening` until it starts.
+  let opening=false;
   const canHover=matchMedia('(hover: hover)'),contactUrl=options.contactUrl||'https://www.kudanil.com/contact';
   // Quick dates the visitor picked (inclusive keys; none by default) and the month "By month" shows. Enquiries quote picked dates only.
   let range={from:null,to:null},rangeMonth=monthRange(trips,null).min;
@@ -822,7 +830,8 @@ async function mountCharterMap(root,options={}) {
   // Day colours know every voyage (one boat) and the dry dock periods.
   // `movements` and `ports` tell where the boat is during free dates: only that region sells them (owner, 2 Dec 2026).
   const drydocks=options.drydocks||DRYDOCKS,dayInfo={busy:[...voyages,...passingVoyages(movements)],drydocks,regions,movements,ports:options.ports||PORTS},calInfo=()=>({...dayInfo,filters});
-  const isPhone=()=>stage.clientWidth<=767;
+  // Phones and tablets in portrait (up to 1023px, Fable review 10): full-width map and the bottom sheet.
+  const isPhone=()=>stage.clientWidth<=PHONE_MAX;
   const places={...Object.fromEntries(LOCATIONS.map(p=>[p.name.toLowerCase(),p])),...(options.ports||PORTS),
     ...Object.fromEntries((options.locations||[]).map(p=>[p.name.toLowerCase(),p]))};
   const seaway=seaRouter(options.sea||SEA);
@@ -835,9 +844,11 @@ async function mountCharterMap(root,options={}) {
       <span class="ke-crumb-sep" aria-hidden="true">›</span>
       <div class="ke-region-menu">
         <button type="button" class="ke-crumb ke-region-toggle" aria-expanded="false" aria-controls="${regionMenuId}"><span class="ke-region-current">Choose a region</span>${chevron}</button>
-        <div class="ke-region-options" id="${regionMenuId}" role="group" aria-label="Choose a region" inert>${regions.map((region,index)=>
-          `<button type="button" class="ke-region-option" data-region-option="${escapeHTML(region.id)}"><span class="ke-region-num" aria-hidden="true">${index+1}</span>${escapeHTML(region.name)}</button>`).join('')}</div>
+        <div class="ke-region-options" id="${regionMenuId}" role="group" aria-label="Choose a region" inert>${regions.map(region=>
+          `<button type="button" class="ke-region-option" data-region-option="${escapeHTML(region.id)}">${escapeHTML(region.name)}</button>`).join('')}</div>
       </div>
+      <span class="ke-crumb-sep" data-place-sep aria-hidden="true" hidden>›</span>
+      <span class="ke-crumb ke-place-crumb" aria-current="page" hidden></span>
     </nav>
     <div class="ke-stage">
       <svg class="ke-map" role="img" aria-label="Illustrated map of Indonesia"><g class="ke-geometry"></g></svg>
@@ -858,7 +869,6 @@ async function mountCharterMap(root,options={}) {
         <button type="button" class="ke-peek-next" aria-label="Show the schedule" hidden></button></div>
       <div class="ke-schedule-scroll">
         <div class="ke-schedule-head">
-          <button type="button" class="ke-place-back" data-place-back hidden></button>
           <h2 id="${titleId}">Indonesia</h2>
           <button type="button" class="ke-collapse" data-collapse aria-label="Hide schedule" aria-expanded="true"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 1.5 8.5 6 4 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         </div>
@@ -868,22 +878,7 @@ async function mountCharterMap(root,options={}) {
         <section class="ke-schedule-results" id="${pickerId}-results" aria-label="Trips"><div class="ke-schedule-list"></div></section>
       </div>
     </aside>
-    <button type="button" class="ke-expand" data-collapse hidden><span>Show trips</span><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4l4 4-4 4M8.5 4l4 4-4 4"/></svg></button>
-    <div class="ke-quick" hidden>
-      <button type="button" class="ke-quick-trigger" aria-haspopup="dialog" aria-expanded="false"><span class="ke-quick-seg"><svg class="ke-quick-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg><span data-quick-show="from"></span></span><span class="ke-quick-seg"><span data-quick-show="to"></span></span></button>
-      <div class="ke-quick-pop" role="dialog" aria-label="Choose dates" hidden>
-        <div class="ke-quick-presets"></div>
-        <div class="ke-quick-main">
-          <div class="ke-quick-months">
-            <button type="button" class="ke-quick-step" data-quick-step="-1" aria-label="Previous month">&lsaquo;</button>
-            <div class="ke-quick-month"><b></b><div class="ke-range-grid ke-quick-grid"></div></div>
-            <div class="ke-quick-month"><b></b><div class="ke-range-grid ke-quick-grid"></div></div>
-            <button type="button" class="ke-quick-step" data-quick-step="1" aria-label="Next month">&rsaquo;</button>
-          </div>
-          <div class="ke-quick-foot"><span class="ke-quick-span" data-quick-span aria-live="polite"></span><button type="button" class="ke-btn ke-quick-cancel" data-quick-cancel>Cancel</button><button type="button" class="ke-btn ke-quick-apply" data-quick-apply>Update</button></div>
-        </div>
-      </div>
-    </div>
+    <button type="button" class="ke-expand" data-collapse hidden><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M8 1.5 3.5 6 8 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Show trips</span></button>
     <p class="ke-sr" role="status" aria-live="polite"></p>`;
   const $=selector=>root.querySelector(selector);
   const stage=$('.ke-stage'),geometry=$('.ke-geometry'),map=$('.ke-map'),menu=$('.ke-schedule');
@@ -905,16 +900,16 @@ async function mountCharterMap(root,options={}) {
   // above the desktop month strip and the phone sheet.
   function viewport() {
     const width=stage.clientWidth,height=stage.clientHeight,top=headerInset();
-    if(width<=767){const y=top+64;return {x:0,y,width,height:Math.max(120,height-y-12-sheetVisible())};}
+    if(width<=PHONE_MAX){const y=top+64;return {x:0,y,width,height:Math.max(120,height-y-12-sheetVisible())};}
     const y=top+90,bottom=height-24;
     return {x:0,y,width:Math.max(120,width-side()),height:Math.max(120,bottom-y)};
   }
   // Desktop width the schedule sidebar takes from the map; zero once collapsed.
-  const side=()=>stage.clientWidth>767&&root.dataset.sidebar!=='collapsed'?menu.offsetWidth:0;
+  const side=()=>stage.clientWidth>PHONE_MAX&&root.dataset.sidebar!=='collapsed'?menu.offsetWidth:0;
   // Phones: how much of the bottom sheet covers the map at its snap point (peek, half, full); the map frames above it.
   const halfSheet=()=>Math.round(stage.clientHeight*.5);
   function sheetVisible() {
-    if(stage.clientWidth>767)return 0;
+    if(stage.clientWidth>PHONE_MAX)return 0;
     const state=root.dataset.schedule;return state==='open'?menu.offsetHeight:state==='half'?halfSheet():$('.ke-sheet-head').offsetHeight;
   }
   // The overview: the smallest zoom (the art covers the map's width) at which every region name finds a free side, clear of the
@@ -958,14 +953,22 @@ async function mountCharterMap(root,options={}) {
     const narrow=area.width<600,padding=narrow?36:116,frame=narrow?[]:region.frame||[];
     const points=[...region.members,...portPins.filter(p=>p.region===id).map(p=>p.id)].map(id=>mapPoint(lookup[id])).concat(frame.map(mapPoint));
     const fitted=fitCamera(points,area,padding,worldCamera().scale*12);
-    if(!region.cameraScale)return clampCamera(centeredCamera(unproject(paneCenter(area),fitted),Math.max(fitted.scale,limits().min*DETAIL_ZOOM*1.05),area),pane(),limits());
+    if(!region.cameraScale)return clearBoat(clampCamera(centeredCamera(unproject(paneCenter(area),fitted),Math.max(fitted.scale,limits().min*DETAIL_ZOOM*1.05),area),pane(),limits()),area,points);
     const center=unproject({x:area.x+area.width/2,y:area.y+area.height/2},fitted);
     // Phones keep regions a little tighter than the desktop framing so neighbouring pins and labels do not bunch up.
     // Phones frame every region at full fit: square pins need the room more than the sea around them does.
     const scale=(narrow&&region.members.length>1)||frame.length?1:region.cameraScale;
     // A region view always lands at destination zoom, so its pins show (declutter by zoom).
     // The art keeps covering the pane: a region at the art's edge (Mentawai) sits off-centre rather than show empty linen.
-    return clampCamera(centeredCamera(center,Math.max(fitted.scale*scale,limits().min*DETAIL_ZOOM*1.05),area),pane(),limits());
+    return clearBoat(clampCamera(centeredCamera(center,Math.max(fitted.scale*scale,limits().min*DETAIL_ZOOM*1.05),area),pane(),limits()),area,points);
+  }
+  // The boat never sits under the breadcrumb (Fable review 7): when its hull would reach above the framed area, the camera
+  // moves the map down by the difference, as far as the art and the region's lowest pin (kept above the sheet) allow.
+  function clearBoat(cam,area,points) {
+    if(!boatShown)return cam;
+    const top=project(mapPoint(boatShown),cam).y-boatWidth*.6,over=area.y-top;
+    const room=area.y+area.height-Math.max(...points.map(q=>project(q,cam).y))-24;
+    return over>0&&room>0?clampCamera({...cam,y:cam.y+Math.min(over,room)},pane(),limits()):cam;
   }
   // Declutter by zoom (owner, 2 Dec 2026, like Google Maps): zoomed out the 4 region pins, zoomed in the destinations and ports.
   // A region view keeps to its own destinations and ports (2 Dec 2026, subtract: neighbours crowded its edges); zoomed in on the
@@ -1028,10 +1031,17 @@ async function mountCharterMap(root,options={}) {
       pin=markers.find(mk=>{if(!shown(mk))return false;const q=project(mapPoint(mk.point),cam),dx=at.x-q.x,dy=at.y-q.y;
         return Math.abs(dx)<w/2+half&&dy>-.18*w-half&&dy<.28*w+half;})||null;
     }
+    // Under the breadcrumb or a map button (a tight region frame at the pane's top edge): moor beside the nearest pin in view
+    // instead, so the boat never covers the one way back (Fable review 7). Its label keeps saying where she really is.
+    let chromeDock=false;
+    if(!pin){const at=project(point,cam),hull={l:at.x-w/2,r:at.x+w/2,t:at.y-.6*w,b:at.y+.2*w};
+      if(controlBoxes().some(c=>hull.l<c.r&&hull.r>c.l&&hull.t<c.b&&hull.b>c.t)){
+        const d=mk=>{const q=project(mapPoint(mk.point),cam);return Math.hypot(q.x-at.x,q.y-at.y);};
+        pin=markers.filter(mk=>shown(mk)&&!mk.isRegion).sort((a,b)=>d(a)-d(b))[0]||null;chromeDock=Boolean(pin);}}
     const before=boatPlan,moved=!before||before.pin!==pin||(!pin&&(before.point.x!==point.x||before.point.y!==point.y));
     boatPlan={pin,point};
     if(pin){boat.dataset.docked=pin.point.id;boat.dataset.dockSide=pin.button.dataset.label==='left'?'right':'left';}else delete boat.dataset.docked;
-    boat.setAttribute('aria-label',pin&&!pin.isRegion?`${boat.dataset.label.split(',')[0]}, at ${pin.point.name}`:boat.dataset.label);
+    boat.setAttribute('aria-label',pin&&!pin.isRegion&&!chromeDock?`${boat.dataset.label.split(',')[0]}, at ${pin.point.name}`:boat.dataset.label);
     // One short fade when the spot changes (new view or dates), never per frame.
     if(moved&&before&&!reduced.matches)boat.animate([{opacity:0},{opacity:1}],{duration:260,easing:'cubic-bezier(.23,1,.32,1)'});
     draw();
@@ -1041,7 +1051,7 @@ async function mountCharterMap(root,options={}) {
     if(disposed)return;
     if(flight){
       camera=flightCamera(now);
-      if(now-flight.start>=flight.duration){flight=null;root.dataset.moving='false';draw();rest();}
+      if(now-flight.start>=flight.duration){flight=null;root.dataset.moving='false';root.removeAttribute('data-opening');draw();rest();}
     }
     // A fling glides on with the finger's speed and slows like a scroll (.998 per ms); past the bounds it stops fast, then settles.
     if(fling){const now=performance.now(),dt=Math.min(32,now-fling.last),area=pane(),raw=fling.raw,hard=clampCamera(raw,area,fling.lim);fling.last=now;
@@ -1058,7 +1068,7 @@ async function mountCharterMap(root,options={}) {
   // planned for where it lands (pins, names, boat) as it starts. Zooms about a point (buttons, wheel, double-tap): `anchor`,
   // ease-out; pins then fade by zoom as in a pinch and are planned when it ends. A touch grabs any flight where it is.
   // Reduced motion: no flight, the map cross-fades to the new view instead.
-  function fly(to,{anchor=null,duration=null,ease=null,view:viewMove=false}={}) {
+  function fly(to,{anchor=null,duration=null,ease=null,view:viewMove=false,keepPlan=false}={}) {
     flight=null;fling=null;
     const path=cameraPath(camera,to,pane(),anchor);
     if(reduced.matches){camera=to;if(!anchor&&path.length>.2)[map,markersLayer,boat,geoLayer].forEach(el=>el.animate([{opacity:0},{opacity:1}],{duration:240,easing:'cubic-bezier(.23,1,.32,1)'}));
@@ -1066,7 +1076,7 @@ async function mountCharterMap(root,options={}) {
     flight={path,to,free:Boolean(anchor),start:performance.now(),ease:ease||(anchor?easeOut:easeInOut),
       duration:duration??Math.round(Math.min(900,Math.max(600,480+300*path.length)))};
     root.dataset.moving='true';
-    if(!anchor){plan(to,viewMove);planBoat(to);}
+    if(!anchor&&!keepPlan){plan(to,viewMove);planBoat(to);}
     schedule();
   }
   // ---- Free map (owner, 2 Dec 2026: "draggable like Google Maps or Google Earth", pinch and double-tap zoom). While a finger is
@@ -1087,11 +1097,16 @@ async function mountCharterMap(root,options={}) {
     return lim={bounds:LAND_BOUNDS,min:isPhone()?Math.max(across,height/(LAND_BOUNDS[1].y-LAND_BOUNDS[0].y)):across,max:across*MAX_ZOOM};
   }
   const homeCamera=()=>view==='region'?regionCamera(activeRegion):worldCamera();
+  // All of Indonesia across the pane, centred: the frame the phone opening flight starts from (below the pane's min zoom).
+  function openingCamera() {
+    const p=pane(),art=LAND_BOUNDS,scale=p.width/(art[1].x-art[0].x);
+    return centeredCamera({x:(art[0].x+art[1].x)/2,y:(art[0].y+art[1].y)/2},scale,p);
+  }
   // After any move ends: names, pins and boat are placed for the new framing, and the recentre button shows if the map moved.
   function rest(viewMove=false) {
     // The recentre button first: pins and names then keep clear of it (2 Dec: a pin sat under it at 768).
     const home=homeCamera(),area=pane(),a=unproject(paneCenter(area),camera),b=unproject(paneCenter(area),home);
-    $('[data-recentre]').hidden=Math.abs(Math.log(camera.scale/home.scale))<.05&&Math.hypot(a.x-b.x,a.y-b.y)*camera.scale<24;
+    $('[data-recentre]').hidden=opening||Math.abs(Math.log(camera.scale/home.scale))<.05&&Math.hypot(a.x-b.x,a.y-b.y)*camera.scale<24;
     plan(camera,viewMove);markers.forEach(m=>setOn(m,m.target));planBoat();
   }
   // Back inside the bounds after a drag, pinch or fling: a short ease-out, no bounce (the rubber band already said "edge").
@@ -1115,7 +1130,7 @@ async function mountCharterMap(root,options={}) {
     if(calibrate||event.button>0||event.target.closest('.ke-zoom'))return;
     pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});lastPointer=event.pointerType;
     // Grab a moving map and it stops under the finger (interruptible, from where it is on screen).
-    if(flight||fling){flight=null;fling=null;root.dataset.moving='false';}
+    opening=false;root.removeAttribute('data-opening');if(flight||fling){flight=null;fling=null;root.dataset.moving='false';}
     beginGesture(pointers.size>1?'pinch':'press');
   });
   on(stage,'pointermove',event=>{
@@ -1175,7 +1190,7 @@ async function mountCharterMap(root,options={}) {
     const button=document.createElement('button');button.type='button';button.className=isRegion?'ke-marker ke-region':'ke-marker ke-island';
     button.dataset.label=isRegion?'bottom':point.label||'bottom';
     if(isRegion){
-      button.type='button';button.setAttribute('aria-label',`${point.name} region, ${regionWords(point)}`);
+      button.type='button';button.setAttribute('aria-label',`${point.name} region${regionWords(point)?`, ${regionWords(point)}`:''}`);
       button.innerHTML=pinMarkup+
         `<span class="ke-marker-label"><span class="ke-region-name">${escapeHTML(point.name)}</span><span class="ke-region-words">${regionWords(point)}</span></span>`;
       on(button,'click',()=>enterRegion(point.id));
@@ -1197,7 +1212,7 @@ async function mountCharterMap(root,options={}) {
   const noteEl=$('.ke-island-note');let noteFor=null;
   const cardsVisiting=id=>root.querySelectorAll('.ke-schedule-list [data-visits]').forEach(card=>card.classList.toggle('is-visiting',Boolean(id)&&card.dataset.visits.split(' ').includes(id)));
   // A destination tap opens the schedule on that destination (owner, 2 Dec 2026: the pins look clickable, so a tap must open
-  // the panel, as on staging v1.3.5). The panel's "‹ region" button, a second tap, Esc or another region go back to the region.
+  // the panel, as on staging v1.3.5). The region crumb, a second tap, Esc or another region go back to the region.
   function openNote(marker) {
     closeNote(false);noteFor=marker;marker.button.setAttribute('aria-expanded','true');highlightVisits([marker.point.id]);
     pickedDay=null;$('.ke-schedule-scroll').scrollTop=0;
@@ -1287,8 +1302,12 @@ async function mountCharterMap(root,options={}) {
       // An island whose name cannot clear the controls, the visible map or another name keeps only its pin until a closer zoom.
       // A region name gives way only to the controls, the pane edge and other pins (the zoom buttons are a no-label zone, 2 Dec); its pin
       // stays, so the way in is still there, and the overview camera always frames every region name clear.
-      if(m.isRegion?blocked:blocked||score>0){m.button.dataset.labelHidden='true';return;}
-      occupied.push(shifted(m.button.querySelector('.ke-marker-label').getBoundingClientRect(),move,3));
+      if(m.isRegion&&blocked){m.button.dataset.labelHidden='true';return;}
+      // Never a bare island pin (Fable review 15): it waits, name and all, for a closer zoom; the selected one always shows.
+      if(!m.isRegion&&(blocked||score>0)){if(m===noteFor){m.button.dataset.labelHidden='true';return;}
+        m.target=false;m.lo=Math.max(m.lo,cam.scale*1.15);m.anchor.toggleAttribute('data-culled',true);return;}
+      // 4px each side: 8px between any two names (Fable review 15).
+      occupied.push(shifted(m.button.querySelector('.ke-marker-label').getBoundingClientRect(),move,4));
     });
     // Faint island names (Indonesia view only) give way to every pin, name and control.
     const boatBoxes=icons.length>visible.length?[icons.at(-1)]:[];
@@ -1316,13 +1335,12 @@ async function mountCharterMap(root,options={}) {
     renderMenu();
   }
   // Every count the visitor sees follows the filters: region words on the map and cards, the header and the sheet bar (C).
-  // With a month chosen, regions with nothing open that month step back (quiet) and the others glow; the words say which (I).
+  // With a month chosen, regions with something available that month glow; a region with nothing says nothing (Fable review 9).
   function syncCounts() {
     lit=[];
     regions.forEach(region=>{const {open,label:words}=regionState(region);if(charterView==='month'&&open)lit.push(region.id);
-      root.querySelector(`.ke-anchor[data-id="${region.id}"]`)?.toggleAttribute('data-quiet',!open);
       root.querySelectorAll(`.ke-anchor[data-id="${region.id}"] .ke-region-words`).forEach(el=>{el.textContent=words;});
-      root.querySelector(`.ke-anchor[data-id="${region.id}"] .ke-region`)?.setAttribute('aria-label',`${region.name} region, ${words}`);});
+      root.querySelector(`.ke-anchor[data-id="${region.id}"] .ke-region`)?.setAttribute('aria-label',`${region.name} region${words?`, ${words}`:''}`);});
     renderGlow();
   }
   // The "When" strip on the map: All dates, then every month to the end of the schedule, each with what is open in words.
@@ -1344,13 +1362,13 @@ async function mountCharterMap(root,options={}) {
       if(chip)whenList.scrollLeft=pressed==='all'?0:chip.offsetLeft-whenList.clientWidth/2+chip.offsetWidth/2;}
   }
   // ---- The schedule menu: one panel for the overview, a region and a destination ----
-  // DD MMMM YYYY, e.g. 07 May 2027: used where the full period is spelled out (quick dates field and its Departure/Return boxes).
-  const longDate=key=>new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(`${key}T00:00:00Z`));
   const shortDate=(key,year=true)=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',...(year?{year:'numeric'}:{}),timeZone:'UTC'}).format(new Date(`${key}T00:00:00Z`));
   const rangeLabel=()=>!range.from?'':datesLabel(range.from,range.to||range.from);
   const monthName=({year,month})=>`${MONTHS_LONG[month]} ${year}`;
   // The place the menu shows: the open region, else everywhere.
-  const placeId=()=>noteFor?.point.id||activeRegion;
+  // A destination with no available trips keeps the region's panel (Fable review 6: Mike, "nothing shows as available").
+  const hasTrips=id=>filterSailings(trips,{ids:[id]}).sailings.length>0;
+  const placeId=()=>noteFor&&hasTrips(noteFor.point.id)?noteFor.point.id:activeRegion;
   const idsOf=id=>!id?null:lookup[id].members?[...lookup[id].members]:[id];
   // The list's period: picked dates win, else the month on screen ("By month"), else today onwards ("All sailings").
   const period=()=>range.from?{from:range.from,to:range.to||range.from}:charterView==='month'?{month:rangeMonth}:{};
@@ -1372,13 +1390,14 @@ async function mountCharterMap(root,options={}) {
   }
   // Day grid: available days are green and join into one block, across week rows too (square where the block runs on, rounded
   // only at its real ends); every other day is a plain muted number that names its state on hover (title) and tap (caption). The selection is painted on top by
-  // paintBand. `menu` (the panel calendar) makes past days plain text; quick dates keep them as disabled buttons.
+  // paintBand. `menu` (the panel calendar) makes past days plain text.
   const dayWords={available:'available',open:'available',booked:'booked',unavailable:'on request',drydock:'on request'};
   function dateGrid(cells,today,menu=false) {
     const look=c=>!c||c.outside||c.past?'':c.status==='open'?'available':c.status==='drydock'?'unavailable':c.status;
+    if(menu)cells=cells.slice(0,Math.ceil((cells.findLastIndex(c=>!c.outside)+1)/7)*7);
     return ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map(day=>`<span class="ke-weekday" aria-label="${day}">${day[0]}</span>`).join('')+
       cells.map((cell,i)=>{
-        // Days outside the month are plain spacers. Always six weeks, so the panel never changes height between months.
+        // Days outside the month are plain spacers. The panel calendar draws only the weeks the month has (Fable review 14).
         if(cell.outside)return '<span class="ke-rday-pad" aria-hidden="true"></span>';
         const tone=look(cell);
         const green=tone==='available',classes=['ke-rday',cell.past?'past':green?'available':'muted',cell.key===today&&'is-today',green&&look(cells[i-1])==='available'&&'run-l',green&&look(cells[i+1])==='available'&&'run-r'].filter(Boolean).join(' ');
@@ -1431,13 +1450,17 @@ async function mountCharterMap(root,options={}) {
   const tripImage=t=>safeUrl(!options.trips&&t.asset?new URL(`./assets/${t.asset}`,KE_ASSET_BASE).href:t.img);
   const contactHref=args=>escapeHTML(contactLink(contactUrl,args));
   // Sailing card, in MAP-LOGIC order: regions, dates, nights, booking type and state (never a rate: "Contact us for rates"),
-  // Visits, Embark/Disembark with airports, then "About the expedition" and "Enquire" (prefilled dates, region, type, nights).
+  // Visits, ports with airports, then "About the expedition" and, on an available trip, the enquiry (prefilled dates, region, type).
   function tripCard(t,id) {
     const d=sailingDetails(t,{locations,regions}),home=lookup[d.regions[0]?.id];
     // Other regions are links that move the map there; the open region is plain text.
     const where=d.regions.map(r=>r.id===id?escapeHTML(r.name):`<button type="button" class="ke-route-link" data-go-region="${escapeHTML(r.id)}">${escapeHTML(r.name)}</button>`);
     const match=pickedDay&&t.start<=pickedDay&&t.end>=pickedDay;
-    const port=(word,fly,p)=>p?`<div><dt>${word}</dt><dd>${escapeHTML(p.name)}${p.airport?` · ${fly} ${escapeHTML(p.airport.label)}`:''}</dd></div>`:'';
+    // Ports once (Fable review 11): "Sorong (SOQ), round trip" or "Kupang (KOE) to Kaimana (KNG)"; Visits only when it adds a place.
+    const portText=p=>escapeHTML(p.airport?`${p.name} (${p.airport.code})`:p.name),ends=[d.embark,d.disembark].filter(Boolean);
+    const round=ends.length===2&&ends[0].name.toLowerCase()===ends[1].name.toLowerCase();
+    const ports=ends.length?`<div><dt>${ends.length===2&&!round?'Ports':'Port'}</dt><dd>${round?`${portText(ends[0])}, round trip`:ends.map(portText).join(' to ')}</dd></div>`:'';
+    const visitsLine=d.visitsLabel&&!d.regions.some(r=>r.name.toLowerCase().includes(d.visitsLabel.toLowerCase()))?`<div><dt>Visits</dt><dd>${escapeHTML(d.visitsLabel)}</dd></div>`:'';
     const tone=d.state==='booked'?'booked':`available ${d.booking==='cabins'?'cabin':'private'}`;
     // data-visits: the map lights these islands and its ports while the card is hovered or tapped (highlightVisits).
     const visits=[...new Set([...t.locations,...[d.embark,d.disembark].map(p=>p&&pinOfPort(p.name)).filter(Boolean)])];
@@ -1449,9 +1472,9 @@ async function mountCharterMap(root,options={}) {
           <h4>${escapeHTML(d.dates)}</h4>
           <p class="ke-trip-meta"><span class="ke-nights">${escapeHTML(d.nightsLabel)}</span><span class="ke-status ${tone}">${escapeHTML(d.bookingLabel)}</span></p></div>
         <div class="ke-trip-body">
-          <dl class="ke-facts">${d.visitsLabel?`<div><dt>Visits</dt><dd>${escapeHTML(d.visitsLabel)}</dd></div>`:''}${port('Embark','fly into',d.embark)}${port('Disembark','fly out of',d.disembark)}</dl>
+          ${visitsLine||ports?`<dl class="ke-facts">${visitsLine}${ports}</dl>`:''}
           <div class="ke-trip-actions"><a class="ke-about" href="${escapeHTML(expeditionUrl(home))}" target="_blank" rel="noopener">About the expedition</a>
-            <a class="ke-book" href="${contactHref({trip:t,destinationName:where2,range:range.from?rangeLabel():null})}" target="_blank" rel="noopener">${RATES_LINE}</a></div></div></article>`;
+            ${d.state==='booked'?'':`<a class="ke-book" href="${contactHref({trip:t,destinationName:where2,range:range.from?rangeLabel():null})}" target="_blank" rel="noopener">${RATES_LINE}</a>`}</div></div></article>`;
   }
   // Free days (no voyage anywhere) are a private charter waiting to be planned: one green entry, never "No charters".
   // One primary action per panel state (owner, 2 Dec 2026): a free-dates card has its own enquiry like a trip card, and none
@@ -1471,9 +1494,12 @@ async function mountCharterMap(root,options={}) {
   const fullDate=key=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(`${key}T00:00:00Z`));
   // After a first tap: one quiet line with that day's state (only when it is not available) and the minimum stay.
   const minStay=()=>minNightsFor(idsOf(placeId()),regions);
+  // A refused last day (shorter than stayMinimum) names the rule it broke in the caption, then clears.
+  let refused=null;
   function dayCaption(id,key) {
     const status=dayStatus(trips,idsOf(id),key,dateKey(),calInfo()),state=status==='available'||status==='open'?'':` is ${dayWords[status]}`;
-    return `<p class="ke-day-caption" role="status">${escapeHTML(fullDate(key))}${state}. Choose your last day (minimum ${minStay()} nights).</p>`;
+    const rule=!refused?`Choose your last day (minimum ${minStay()} nights).`:`${refused.festive===14?'Over Christmas and New Year the minimum stay is 14 nights':refused.festive?`Over Christmas or New Year the minimum stay is ${refused.nights} nights`:`The minimum stay is ${refused.nights} nights`}. Choose a later last day.`;
+    return `<p class="ke-day-caption" role="status">${escapeHTML(fullDate(key))}${state}. ${rule}</p>`;
   }
   const listDates=entries=>{const shown=entries.slice(0,3).map(e=>e.dates),more=entries.length-shown.length;
     return more?`${shown.join(', ')} and ${more} more`:shown.length>1?`${shown.slice(0,-1).join(', ')} and ${shown.at(-1)}`:shown[0];};
@@ -1494,7 +1520,6 @@ async function mountCharterMap(root,options={}) {
     const ahead=nextAvailable(),aheadButton=ahead?`<button type="button" class="ke-next-btn" data-find-month="${ahead.month.year}-${ahead.month.month}">Next available: ${escapeHTML(ahead.dates)}</button>`:'';
     // Picked dates carry the panel's one enquiry above; only the step to the next available dates may follow.
     if(range.from)return aheadButton&&`<div class="ke-next">${aheadButton}</div>`;
-    if(noteFor&&!filterSailings(trips,{ids:[id]}).sailings.length)return `<div class="ke-next"><p class="ke-next-title">No trips planned here yet.</p>${touch}</div>`;
     // The boat is free this month but in another region: say where, and offer to bring her here (relocation, answer 11).
     const away=id&&boatAwayThisMonth(id);
     if(away)return `<div class="ke-next"><p class="ke-next-title">Kudanil Explorer is in ${escapeHTML(away)} in ${escapeHTML(MONTHS_LONG[rangeMonth.month])}.</p>${aheadButton}
@@ -1507,12 +1532,14 @@ async function mountCharterMap(root,options={}) {
     $('.ke-filters-count').textContent=n?`(${n})`:'';
   }
   function renderMenu() {
-    const id=placeId(),place=noteFor?.point,region=activeRegion&&lookup[activeRegion],name=place?place.name:region?region.name:'Indonesia',monthly=charterView==='month';
+    const id=placeId(),pin=noteFor?.point,place=pin&&id===pin.id?pin:null,region=activeRegion&&lookup[activeRegion],name=place?place.name:region?region.name:'Indonesia',monthly=charterView==='month';
     // The sheet bar uses the same words as the region's map label; Indonesia counts each sailing once (D).
     // A destination counts the available trips that call there, from today on (owner, 2 Dec 2026: guest words).
     const stops=place?filterSailings(trips,{ids:[place.id],...filters}).sailings.length:0;
-    const words=place?(stops?`${tripCount(stops,'available ')} ${stops===1?'stops':'stop'} here`:'No trips planned here yet'):region?regionWords(region):charterView==='month'?monthState(null).label:sailingsLabel(openCount());
-    const back=$('.ke-place-back');back.hidden=!place;if(place)back.innerHTML=`${backGlyph}<span>${escapeHTML(region.name)}</span>`;
+    const words=place?`${tripCount(stops,'available ')} ${stops===1?'stops':'stop'} here`:region?regionWords(region):charterView==='month'?monthState(null).label:sailingsLabel(openCount());
+    // The breadcrumb is the one way back at every level: Indonesia › region › destination (Fable review 6).
+    const crumb=$('.ke-place-crumb');crumb.hidden=!pin;$('[data-place-sep]').hidden=!pin;crumb.textContent=pin?pin.name:'';root.toggleAttribute('data-place',Boolean(pin));
+    if(region)regionToggle.setAttribute('aria-label',pin?`Back to ${region.name}`:`Region: ${region.name}. Choose another region`);
     syncCounts();renderWhen();
     $('.ke-schedule h2').textContent=name;$('.ke-schedule-bar-title').textContent=name;$('.ke-schedule-bar-count').textContent=`${words}${filtered()?' · filtered':''}`;
     // Under the title: the region's expedition (its one primary action) and, when filters are on, "Filtered · Clear" (C).
@@ -1525,10 +1552,13 @@ async function mountCharterMap(root,options={}) {
     const nights=range.to?Math.round((Date.parse(range.to)-Date.parse(range.from))/864e5):0;
     let html=range.from?`<div class="ke-dates"><p class="ke-dates-line"><span>${escapeHTML(rangeLabel())}${nights?` · ${nights} nights`:''}</span><button type="button" class="ke-clear-range" data-clear-range aria-label="Clear dates">Clear</button></p>
       <a class="ke-book ke-get-in-touch" href="${contactHref({destinationName:name,range:rangeLabel()})}" target="_blank" rel="noopener">Enquire about these dates</a></div>`:'';
+    if(pin&&!place)html+=`<div class="ke-next ke-by-request"><p class="ke-next-title">${escapeHTML(pin.name)}: by request</p><a class="ke-day-note-link" href="${contactHref({destinationName:pin.name,range:null})}" target="_blank" rel="noopener">Enquire about ${escapeHTML(pin.name)}</a></div>`;
     if(monthly&&pickedDay&&!range.from)html+=dayCaption(id,pickedDay);
     // "All dates" lists departures only and sums up its free dates in one entry; a month or picked dates list every window.
-    const listed=dated?summary.entries:summary.entries.filter(e=>e.kind==='sailing'),windows=summary.entries.filter(e=>e.kind==='open');
-    peekNext(listed.find(e=>e.kind==='open'||e.state==='available'));
+    const all=dated?summary.entries:summary.entries.filter(e=>e.kind==='sailing'),windows=summary.entries.filter(e=>e.kind==='open');
+    // Picked dates already say the dates and carry the enquiry, so the free-dates card steps aside (Fable review 13).
+    const listed=range.from?all.filter(e=>e.kind!=='open'):all;
+    peekNext(all.find(e=>e.kind==='open'||e.state==='available'));
     if(!summary.entries.length)html+=emptyState(id,title);
     else{
       // All dates: the sailing count (free dates have their own entry at the end); a month or picked dates: the full headline.
@@ -1562,7 +1592,8 @@ async function mountCharterMap(root,options={}) {
     syncPeek();
   }
   // The closed sheet shows exactly its bar; its height feeds the sheet offset and the map framing above it.
-  const syncPeek=()=>{root.style.setProperty('--sheet-peek',`${$('.ke-sheet-head').offsetHeight||56}px`);root.style.setProperty('--sheet-half',`${halfSheet()}px`);};
+  const syncPeek=()=>{root.style.setProperty('--sheet-peek',`${$('.ke-sheet-head').offsetHeight||56}px`);root.style.setProperty('--sheet-half',`${halfSheet()}px`);
+    root.style.setProperty('--sheet-hidden',`${Math.max(0,menu.offsetHeight-halfSheet())}px`);};
   function placeBoat() {
     // The boat shows today, the chosen departure, or the first of the month chosen on the strip (where she sails that month).
     const today=dateKey(),from=range.from||(charterView==='month'?`${rangeMonth.year}-${String(rangeMonth.month+1).padStart(2,'0')}-01`:today),day=from<today?today:from,at=boatPosition(voyages,places,day,seaway,movements);
@@ -1581,7 +1612,7 @@ async function mountCharterMap(root,options={}) {
     planBoat();
   }
   function refreshMenu() {
-    syncQuickTrigger();renderMenu();placeBoat();
+    renderMenu();placeBoat();
     draw();plan(flight&&!flight.free?flight.to:camera);if(!flight)markers.forEach(m=>setOn(m,m.target));schedule();
   }
   function setRange(from,to=null,announce=true,keepMonth=false) {
@@ -1590,14 +1621,15 @@ async function mountCharterMap(root,options={}) {
     refreshMenu();
     if(announce)status.textContent=from?`${rangeLabel()}: ${summaryFor().headline}`:'Dates cleared';
   }
-  function browseMonth(value) {
-    charterView='month';rangeMonth=clampMonth(value,monthRange(trips,null));pickedDay=null;
+  // `keepPick`: the calendar arrows keep a first tapped day, so a stay can end in a later month (24 Dec to 2 Jan).
+  function browseMonth(value,keepPick=false) {
+    charterView='month';rangeMonth=clampMonth(value,monthRange(trips,null));if(!keepPick)pickedDay=null;
     refreshMenu();
   }
   // Phone sheet snap points: 'closed' (its bar peeks), 'half' (map and calendar share the screen), 'open' (full list).
   function setSheet(state) {
     root.dataset.schedule=state;lim=null;$('.ke-schedule-bar').setAttribute('aria-expanded',String(state!=='closed'));
-    const content=$('.ke-schedule-scroll'),hidden=stage.clientWidth<=767&&state==='closed';
+    const content=$('.ke-schedule-scroll'),hidden=isPhone()&&state==='closed';
     if(hidden&&content.contains(document.activeElement))$('.ke-schedule-bar').focus({preventScroll:true});
     content.inert=hidden;syncPeek();
   }
@@ -1659,7 +1691,7 @@ async function mountCharterMap(root,options={}) {
   }
   // Period row: the arrows step the month; "Calendar" opens the day calendar under it (closed by default, a detail tool).
   root.querySelectorAll('.ke-range [data-step]').forEach(button=>on(button,'click',()=>{
-    const date=new Date(Date.UTC(rangeMonth.year,rangeMonth.month+Number(button.dataset.step),1));browseMonth({year:date.getUTCFullYear(),month:date.getUTCMonth()});
+    const date=new Date(Date.UTC(rangeMonth.year,rangeMonth.month+Number(button.dataset.step),1));browseMonth({year:date.getUTCFullYear(),month:date.getUTCMonth()},!range.from);
   }));
   on(calToggle,'click',()=>{calendarOpen=!calendarOpen;renderCalendar();});
   // The strip: "All dates" or one month. The map keeps its view (rule 8); the boat, region words and list follow the month (I).
@@ -1677,7 +1709,9 @@ async function mountCharterMap(root,options={}) {
     const id=state.keRegion&&lookup[state.keRegion]?state.keRegion:hashRegion();
     if(id)enterRegion(id,true);else exitWorld();
   });
-  on(regionToggle,'click',()=>regionToggle.getAttribute('aria-expanded')==='true'?closeRegionMenu(true):openRegionMenu());
+  // With a destination selected the region crumb is the way back to the region; otherwise it opens the region switcher.
+  on(regionToggle,'click',()=>{if(noteFor){closeNote();regionToggle.focus({preventScroll:true});return;}
+    regionToggle.getAttribute('aria-expanded')==='true'?closeRegionMenu(true):openRegionMenu();});
   regionOptions.forEach(option=>on(option,'click',()=>{
     const id=option.dataset.regionOption;closeRegionMenu();
     if(id===activeRegion){regionToggle.focus({preventScroll:true});return;}
@@ -1707,9 +1741,8 @@ async function mountCharterMap(root,options={}) {
   // Filters, the booked toggle and the view never move the map or change the month (rule 8); only the list re-renders.
   const relist=()=>{pickedDay=null;renderMenu();};
   on(menu,'click',event=>{
-    const el=event.target.closest('[data-place-back],[data-go-region],[data-find-month],[data-clear-range],[data-charter-view],[data-show-month],[data-filter],[data-clear-filters],[data-toggle-booked],[data-filters-toggle]');if(!el)return;
+    const el=event.target.closest('[data-go-region],[data-find-month],[data-clear-range],[data-charter-view],[data-show-month],[data-filter],[data-clear-filters],[data-toggle-booked],[data-filters-toggle]');if(!el)return;
     const d=el.dataset;
-    if('placeBack' in d){const back=noteFor?.button;closeNote();back?.focus({preventScroll:true});return;}
     if(d.goRegion){enterRegion(d.goRegion);return;}
     if(d.findMonth){const [year,month]=d.findMonth.split('-').map(Number);browseMonth({year,month});$('.ke-range [data-step="1"]').focus({preventScroll:true});return;}
     if('clearRange' in d){setRange(null);return;}
@@ -1724,11 +1757,12 @@ async function mountCharterMap(root,options={}) {
   // Airbnb-style range: the first tap is the first day, a later tap at least the minimum stay away is the last day (the list and
   // the enquiry then carry those dates), any other tap starts again from that day.
   // A last day the tap accepts: at least the place's minimum stay after the first day. The hover preview asks the same question.
-  const endsStay=key=>Boolean(pickedDay&&!range.from&&key>pickedDay&&(Date.parse(key)-Date.parse(pickedDay))/864e5>=minStay());
+  const stayRule=key=>stayMinimum(pickedDay,key,idsOf(placeId()),regions);
+  const endsStay=key=>Boolean(pickedDay&&!range.from&&key>pickedDay&&(Date.parse(key)-Date.parse(pickedDay))/864e5>=stayRule(key).nights);
   on($('.ke-range-grid'),'click',event=>{
     const day=event.target.closest('[data-day]');if(!day)return;const key=day.dataset.day;
     if(endsStay(key))setRange(pickedDay,key,true,true);
-    else if(pickedDay&&!range.from&&key>pickedDay){renderMenu();status.textContent=`Minimum stay: ${minStay()} nights`;}
+    else if(pickedDay&&!range.from&&key>pickedDay){refused=stayRule(key);renderMenu();status.textContent=`Minimum stay: ${refused.nights} nights`;refused=null;}
     else{if(range.from)range={from:null,to:null};pickedDay=pickedDay===key?null:key;renderMenu();}
     $('.ke-range-grid').querySelector(`[data-day="${key}"]`)?.focus({preventScroll:true});
   });
@@ -1739,13 +1773,6 @@ async function mountCharterMap(root,options={}) {
     paintBand($('.ke-range-grid'),...(key&&endsStay(key)?[pickedDay,key]:selection));
   });
   on($('.ke-range-grid'),'pointerleave',()=>paintBand($('.ke-range-grid'),...selection));
-  root.querySelectorAll('.ke-quick-grid').forEach(grid=>{
-    on(grid,'pointerover',event=>{
-      const day=event.target.closest('[data-day]'),to=draft.from&&!draft.to&&day&&!day.disabled&&day.dataset.day>draft.from?day.dataset.day:null;
-      if(to)root.querySelectorAll('.ke-quick-grid').forEach(g=>paintBand(g,draft.from,to));
-    });
-    on(grid,'pointerleave',()=>root.querySelectorAll('.ke-quick-grid').forEach(g=>paintBand(g,draft.from,draft.to||draft.from)));
-  });
   on($('.ke-schedule-bar'),'click',()=>snapSheet(root.dataset.schedule==='half'?'open':'half'));
   on($('.ke-peek-next'),'click',()=>openSheet());
   // The sheet follows the finger 1:1 between its snap points (rubber band past either end); on release it settles on the snap
@@ -1769,75 +1796,16 @@ async function mountCharterMap(root,options={}) {
     const next=Object.keys(snaps).sort((a,b)=>Math.abs(snaps[a]-landing)-Math.abs(snaps[b]-landing))[0];
     menu.style.transition='';menu.style.transform='';snapSheet(next);});
   on(menu,'touchcancel',()=>{swipe=null;menu.style.transition='';menu.style.transform='';});
-  // Quick dates (collapsed sidebar): presets plus two months, edited as a draft and applied in one go, like Meta Business Suite.
-  const quick=$('.ke-quick'),quickTrigger=$('.ke-quick-trigger'),quickPop=$('.ke-quick-pop');
-  let draft={from:null,to:null},quickMonth=null,quickPreset='';
-  const monthOf=key=>({year:Number(key.slice(0,4)),month:Number(key.slice(5,7))-1});
-  const plusMonth=(m,n)=>({year:m.year+Math.floor((m.month+n)/12),month:((m.month+n)%12+12)%12});
-  function quickPresets(){
-    const today=dateKey(),year=Number(today.slice(0,4));
-    return [['next-30','Next 30 days',today,shiftKey(today,{days:30})],['next-3','Next 3 months',today,shiftKey(today,{months:3})],
-      ['next-6','Next 6 months',today,shiftKey(today,{months:6})],['rest',`Rest of ${year}`,today,`${year}-12-31`],['next-year',String(year+1),`${year+1}-01-01`,`${year+1}-12-31`]];
-  }
-  function renderQuick(){
-    const today=dateKey(),bounds=monthRange(trips,null,today),lastStart=plusMonth(bounds.max,-1);
-    quickMonth=clampMonth(quickMonth||bounds.min,{min:bounds.min,max:monthIndex(lastStart)<monthIndex(bounds.min)?bounds.min:lastStart});
-    $('.ke-quick-presets').innerHTML=[...quickPresets(),['custom','Custom']].map(([id,label])=>
-      `<button type="button" data-quick-preset="${id}" aria-pressed="${quickPreset===id}">${escapeHTML(label)}</button>`).join('');
-    root.querySelectorAll('.ke-quick-month').forEach((box,i)=>{
-      const at=plusMonth(quickMonth,i);
-      box.querySelector('b').textContent=`${MONTHS_LONG[at.month]} ${at.year}`;
-      const grid=box.querySelector('.ke-quick-grid');grid.innerHTML=dateGrid(rangeCells(at.year,at.month,trips,today,calInfo()),today);paintBand(grid,draft.from,draft.to||draft.from);
-    });
-    $('[data-quick-span]').textContent=draft.from?datesLabel(draft.from,draft.to||draft.from):'';
-    $('[data-quick-step="-1"]').disabled=monthIndex(quickMonth)<=monthIndex(bounds.min);
-    $('[data-quick-step="1"]').disabled=monthIndex(plusMonth(quickMonth,1))>=monthIndex(bounds.max);
-  }
-  function syncQuickTrigger(){
-    const dates=range.from?`${longDate(range.from)}${range.to&&range.to!==range.from?` – ${longDate(range.to)}`:''}`:'';
-    // Departure | Return, each DD MMMM YYYY. The button's name reads the whole period for screen readers.
-    $('[data-quick-show=from]').textContent=range.from?longDate(range.from):'Departure';
-    $('[data-quick-show=to]').textContent=range.to?longDate(range.to):'Return';
-    quickTrigger.setAttribute('aria-label',range.from?`Travel dates: ${dates}`:'Choose travel dates');
-  }
-  function openQuick(){
-    draft={...range};quickPreset=!range.from?'':(quickPresets().find(([,,from,to])=>from===range.from&&to===range.to)?.[0]||'custom');quickMonth=range.from?monthOf(range.from):null;
-    renderQuick();quickPop.hidden=false;quickTrigger.setAttribute('aria-expanded','true');
-    quickPop.querySelector('[data-quick-preset]').focus({preventScroll:true});
-  }
-  function closeQuick(focus=false){
-    if(quickPop.hidden)return;quickPop.hidden=true;quickTrigger.setAttribute('aria-expanded','false');
-    if(focus)quickTrigger.focus({preventScroll:true});
-  }
-  on(quickTrigger,'click',()=>quickPop.hidden?openQuick():closeQuick());
-  on(quickPop,'click',event=>{
-    const preset=event.target.closest('[data-quick-preset]'),step=event.target.closest('[data-quick-step]'),day=event.target.closest('[data-day]');
-    if(preset){
-      quickPreset=preset.dataset.quickPreset;const found=quickPresets().find(p=>p[0]===quickPreset);
-      if(found){const today=dateKey();draft={from:found[2]<today?today:found[2],to:found[3]};quickMonth=monthOf(draft.from);}
-      renderQuick();quickPop.querySelector(`[data-quick-preset="${quickPreset}"]`)?.focus({preventScroll:true});return;
-    }
-    if(step&&!step.disabled){quickMonth=plusMonth(quickMonth,Number(step.dataset.quickStep));renderQuick();return;}
-    if(day&&!day.disabled){
-      const key=day.dataset.day;quickPreset='custom';
-      draft=!draft.from||draft.to||key<draft.from?{from:key,to:null}:{from:draft.from,to:key};
-      renderQuick();quickPop.querySelector(`[data-day="${key}"]`)?.focus({preventScroll:true});return;
-    }
-    if(event.target.closest('[data-quick-cancel]')){closeQuick(true);return;}
-    if(event.target.closest('[data-quick-apply]')){closeQuick(true);setRange(draft.from,draft.to);}
-  });
-  on(document,'pointerdown',event=>{if(!quickPop.hidden&&!quick.contains(event.target))closeQuick();});
   // Desktop: collapse the sidebar to a tab and give the map the full width; the camera reframes to match.
   function setSidebar(open,focus=true) {
     root.dataset.sidebar=open?'open':'collapsed';
-    $('.ke-collapse').setAttribute('aria-expanded',String(open));$('.ke-expand').hidden=open;$('.ke-quick').hidden=open;if(open)closeQuick();else syncQuickTrigger();menu.inert=!open;
+    $('.ke-collapse').setAttribute('aria-expanded',String(open));$('.ke-expand').hidden=open;menu.inert=!open;
     lim=null;free=false;fly(homeCamera());
     if(focus)(open?$('.ke-collapse'):$('.ke-expand')).focus({preventScroll:true});
   }
   root.querySelectorAll('[data-collapse]').forEach(button=>on(button,'click',()=>setSidebar(root.dataset.sidebar==='collapsed')));
   on(root,'keydown',event=>{
     if(event.key!=='Escape')return;
-    if(!quickPop.hidden){closeQuick(true);return;}
     if(regionToggle.getAttribute('aria-expanded')==='true'){closeRegionMenu(true);return;}
     if(noteFor){const back=noteFor.button;closeNote();back.focus({preventScroll:true});return;}
     if(isPhone()&&root.dataset.schedule==='open'){closeSheet();return;}
@@ -1847,7 +1815,7 @@ async function mountCharterMap(root,options={}) {
   const observer=new ResizeObserver(()=>{
     syncHeaderInset();
     // Phones have no collapsed state; the bottom sheet replaces it.
-    if(stage.clientWidth<=767&&root.dataset.sidebar==='collapsed'){root.dataset.sidebar='open';$('.ke-expand').hidden=true;$('.ke-quick').hidden=true;closeQuick();$('.ke-collapse').setAttribute('aria-expanded','true');menu.inert=false;}
+    if(isPhone()&&root.dataset.sidebar==='collapsed'){root.dataset.sidebar='open';$('.ke-expand').hidden=true;$('.ke-collapse').setAttribute('aria-expanded','true');menu.inert=false;}
     setSheet(root.dataset.schedule||'closed');
     if(!markers.length)return;
     flight=null;fling=null;lim=null;root.dataset.moving='false';map.setAttribute('viewBox',`0 0 ${stage.clientWidth} ${stage.clientHeight}`);
@@ -1887,7 +1855,10 @@ async function mountCharterMap(root,options={}) {
     await document.fonts.ready;
     if(disposed)return api;
     // Header text metrics settle with web fonts; reframe the untouched overview once.
-    if(!disposed){syncHeaderInset();lim=null;if(view==='world'&&!flight){camera=worldCamera();draw();}rest();}
+    // Phones (not on a region link, not with reduced motion): all four regions first, then one 900ms flight to the start view.
+    opening=view==='world'&&isPhone()&&!reduced.matches;root.toggleAttribute('data-opening',opening);
+    if(!disposed){syncHeaderInset();lim=null;if(view==='world'&&!flight){camera=opening?openingCamera():worldCamera();draw();}rest();}
+    if(opening)setTimeout(()=>{if(!opening||disposed||view!=='world'){root.removeAttribute('data-opening');return;}opening=false;fly(worldCamera(),{duration:900,keepPlan:true});},700);
     root.dataset.ready='true';
     if(calibrate)startCalibration();
   }catch(error){
