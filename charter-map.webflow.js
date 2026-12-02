@@ -17,6 +17,51 @@ function fitCamera(points, viewport, padding=100, maxScale=Infinity) {
     Math.max(40,viewport.height-padding*2)/Math.max(1,bottom-top)));
   return centeredCamera({x:(left+right)/2,y:(top+bottom)/2},scale,viewport);
 }
+// ---- Free camera (2 Dec 2026, owner: drag and zoom like Google Maps, "limit it on the edges of the map"). On each axis the
+// art (`bounds`, map units) covers the pane; where the art is smaller than the pane it stays centred on that axis. Scale stays
+// within [min, max]. Pure, so tests cover it.
+const clampNumber=(value,low,high)=>Math.min(high,Math.max(low,value));
+const paneCenter=pane=>({x:pane.x+pane.width/2,y:pane.y+pane.height/2});
+function clampCamera(camera, pane, {bounds, min, max}) {
+  const scale=clampNumber(camera.scale,min,max),cam=scale===camera.scale?camera:zoomAt(camera,paneCenter(pane),scale);
+  const axis=(at,low,high,start,size)=>{const a=low*scale,b=high*scale;return b-a<=size?start+(size-(b-a))/2-a:clampNumber(at,start+size-b,start-a);};
+  return {scale,x:axis(cam.x,bounds[0].x,bounds[1].x,pane.x,pane.width),y:axis(cam.y,bounds[0].y,bounds[1].y,pane.y,pane.height)};
+}
+// Past a bound the map follows the finger less and less (Apple's rubber band): `overshoot` px past the edge of a `size` px pane.
+const rubberBand=(overshoot,size,constant=.55)=>overshoot*size*constant/(size+constant*Math.abs(overshoot));
+// What a drag shows: the clamped camera plus a rubber-banded share of how far the finger asked to go past it.
+function elasticCamera(camera, pane, limits) {
+  const hard=clampCamera({...camera,scale:clampNumber(camera.scale,limits.min,limits.max)},pane,limits);
+  return {scale:hard.scale,x:hard.x+rubberBand(camera.x-hard.x,pane.width),y:hard.y+rubberBand(camera.y-hard.y,pane.height)};
+}
+// Zoom to `scale` keeping the map point under screen point `at` where it is (pinch, wheel, double-tap, zoom buttons).
+function zoomAt(camera, at, scale) {
+  const p=unproject(at,camera);
+  return {scale,x:at.x-p.x*scale,y:at.y-p.y*scale};
+}
+// Where a fling comes to rest (Apple's projection, deceleration .998 per ms): `velocity` in px per ms.
+const flingDistance=(velocity,rate=.998)=>velocity*rate/(1-rate);
+// Zoomed out the map shows the 4 region pins; past `detail` x the smallest zoom it shows destinations (Google Maps declutter).
+const DETAIL_ZOOM=1.6,MAX_ZOOM=20;
+const detailLevel=(scale,min)=>scale>=min*DETAIL_ZOOM?'destinations':'regions';
+// Region names keep this far inside the map pane (screen edge, desktop sidebar, phone sheet).
+const NAME_INSET=20;
+// Greedy name placement, in the order the map places them: each pin {x,y,pin,sides} takes the first side whose name box stays
+// `inset` px inside the pane (4px top and bottom; the pin itself 4px) and clear of every pin, the names already placed and the obstacles (breadcrumb, zoom buttons).
+// Boxes are {l,r,t,b}, offsets from the pin's screen point. Returns the chosen sides, or null when a pin or a name has no room.
+function placeNames(pins, pane, obstacles=[], inset=NAME_INSET) {
+  const at=(box,p,pad=0)=>({l:p.x+box.l-pad,r:p.x+box.r+pad,t:p.y+box.t-pad,b:p.y+box.b+pad});
+  const hit=(a,b)=>a.l<b.r&&b.l<a.r&&a.t<b.b&&b.t<a.b;
+  const inside=(b,x=inset)=>b.l>=pane.x+x&&b.r<=pane.x+pane.width-x&&b.t>=pane.y+4&&b.b<=pane.y+pane.height-4;
+  const pinBoxes=pins.map(p=>at(p.pin,p,3)),placed=[],chosen=[];
+  for(const p of pins){
+    if(!inside(at(p.pin,p),4))return null;
+    const side=p.sides.find(s=>{const b=at(s,p);return inside(b)&&![...pinBoxes,...placed,...obstacles].some(o=>hit(b,o));});
+    if(!side)return null;
+    placed.push(at(side,p,3));chosen.push(side.side);
+  }
+  return chosen;
+}
 function dateKey(date=new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
 }
@@ -31,18 +76,90 @@ const inPlace=(t,place)=>place==null||(Array.isArray(place)?t.locations.some(l=>
 const scoped=(trips, location)=>location==null?trips:trips.filter(t=>inPlace(t,location));
 // Binary for guests (owner call, 2 Nov 2026): green = bookable, red = taken. Days with no sailing at all are green
 // ('open', enquire), because the yacht is free; only dry dock closes a date (grey).
-// `busy` = every voyage, any status (one boat: a sailing anywhere takes the day); `drydocks` = [{start,end}].
-function dayStatus(trips, location, key, today=dateKey(), {busy=trips, drydocks=[]}={}) {
+// Free days are sold only as a whole free window of at least the place's minimum nights (MIN_NIGHTS_RULES), and only in the
+// region where the boat is during it (owner, 2 Dec 2026; boatRegion); everywhere else they are On request (relocation fee,
+// Kudanil answer 11). Indonesia offers a window when any region does, so only the boat's region.
+// Minimum charter nights by trip type (Mariza, 2 Dec 2026). `route`/`activity` narrow a rule; a region's smallest rule is
+// its minimum (free windows, "From X nights"). Banda was not given: the 7-night base minimum.
+const MIN_NIGHTS_DEFAULT=7;
+const MIN_NIGHTS_RULES=[
+  {region:'komodo-beyond',route:/labuan bajo|bajo/i,nights:4},    // Labuan Bajo - Labuan Bajo
+  {region:'komodo-beyond',route:/tambolaka|sumba/i,nights:7},          // Sumba surf
+  {region:'raja-ampat-papua',activity:/cruise|dive/i,nights:6},        // Raja Ampat cruise and dive, Sorong - Sorong
+  {region:'raja-ampat-papua',activity:/surf/i,nights:7},               // Papua surf, Sorong - Sorong
+  {region:'mentawai-islands',nights:7},                                // Mentawai surf, Padang - Padang
+  {region:'banda-spice-island',nights:7},
+];
+// Festive (Mariza): a booking over both Christmas and New Year needs 14 nights, over either one 7.
+const FESTIVE_NIGHTS={one:7,both:14};
+const festiveDays=(start,end)=>{let n=0;for(let y=+start.slice(0,4);y<=+end.slice(0,4);y++)
+  n+=[`${y}-12-25`,`${y}-01-01`].filter(k=>k>=start&&k<=end).length;return n;};
+const festiveMinimum=(start,end)=>{const n=festiveDays(start,end);return n>=2?FESTIVE_NIGHTS.both:n?FESTIVE_NIGHTS.one:0;};
+const regionMinNights=id=>{const n=MIN_NIGHTS_RULES.filter(r=>r.region===id).map(r=>r.nights);return n.length?Math.min(...n):MIN_NIGHTS_DEFAULT;};
+const regionsAt=(place,regions)=>regions.filter(r=>r.members.some(m=>(Array.isArray(place)?place:[place]).includes(m)));
+// The smallest minimum for a place (a destination id or a region's members); the default without regions.
+const minNightsFor=(place, regions=[])=>{const ids=place==null?[]:regionsAt(place,regions).map(r=>r.id);
+  return ids.length?Math.min(...ids.map(regionMinNights)):MIN_NIGHTS_DEFAULT;};
+// A sailing's minimum: the rules matching its regions, route and activity (smallest wins), raised for Christmas/New Year.
+function tripMinNights(trip, regions=[]) {
+  const ids=regionsAt(trip.locations,regions).map(r=>r.id);
+  const rules=MIN_NIGHTS_RULES.filter(r=>ids.includes(r.region)&&(!r.route||r.route.test(trip.route))&&(!r.activity||r.activity.test(trip.activity||'')));
+  return Math.max(rules.length?Math.min(...rules.map(r=>r.nights)):minNightsFor(trip.locations,regions),festiveMinimum(trip.start,trip.end));
+}
+// Where the boat is during a free window (owner, 2 Dec 2026: "the boat can't be in every region"): a Location movement over the
+// window, else the end of a passing that touches it (its arrival before, its departure after), else where the voyage before
+// it ended, else where the next one starts. `ports` maps a lower-case place id to {region} for ports outside the regions'
+// members (Ambon, Padang, Tambolaka). Returns a region id, or null when nothing says.
+function boatRegion(win, {movements=[], regions=[], ports={}}={}) {
+  const regionOf=name=>{const id=String(name||'').trim().toLowerCase().replace(/\s+/g,'-');
+    return ports[id]?.region||regions.find(r=>r.members.includes(id))?.id||null;};
+  const end=win.end||win.start,day=k=>dayNumber(k);
+  const stay=movements.find(m=>m.type==='location'&&m.start<=end&&m.end>=win.start);if(stay)return regionOf(stay.place);
+  const arrived=movements.filter(m=>m.type==='passing'&&day(m.end)>=day(win.start)-1&&m.end<=end).sort((a,b)=>b.end.localeCompare(a.end))[0];
+  if(arrived)return regionOf(arrived.to);
+  const leaving=movements.find(m=>m.type==='passing'&&m.start>=win.start&&day(m.start)<=day(end)+1);if(leaving)return regionOf(leaving.from);
+  const ports2=v=>v?.route?routePorts(v.route):{};
+  return regionOf(ports2(win.before).disembark)||regionOf(ports2(win.after).embark)||null;
+}
+// The free window around a free day: bounded by the nearest voyage, trip or dry dock either side, clipped to today.
+// `before`/`after` are those bounding voyages (null at the ends); `nights` is Infinity when nothing follows.
+function freeWindow(key, today=dateKey(), {trips=[], busy=trips, drydocks=[]}={}) {
+  let before=null,after=null;
+  for(const v of [...busy,...trips,...drydocks]){
+    if(v.end<key&&(!before||v.end>before.end))before=v;
+    if(v.start>key&&(!after||v.start<after.start))after=v;
+  }
+  const start=before?dayKey(dayNumber(before.end)+1):today,from=start<today?today:start;
+  const end=after?dayKey(dayNumber(after.start)-1):null;
+  return {start:from,end,nights:end?dayNumber(end)-dayNumber(from):Infinity,before,after};
+}
+// `filters` {booking, length}: the visitor's chips. A free window is a private charter of any length that fits in it.
+function windowOffered(win, place, filters={}, regions=[], boat={}) {
+  const {booking=null,length=null}=filters,bucket=LENGTH_BUCKETS.find(b=>b.id===length);
+  if(place==null&&regions.length)return regions.some(r=>windowOffered(win,r.members,filters,regions,boat));
+  // A window over Christmas or New Year must hold at least a 7-night festive booking (one holiday; both need 14).
+  const festive=festiveMinimum(win.start,win.end||`${+win.start.slice(0,4)+2}-12-31`)?FESTIVE_NIGHTS.one:0;
+  if(booking==='cabins'||win.nights<Math.max(minNightsFor(place,regions),festive,bucket?.min??0))return false;
+  if(place==null)return true;
+  const at=boatRegion(win,{...boat,regions});
+  return at?regionsAt(place,regions).some(r=>r.id===at):[win.before,win.after].some(v=>v?.locations&&inPlace(v,place));
+}
+const fitsFilters=(trip,{booking=null,length=null}={})=>{const bucket=LENGTH_BUCKETS.find(b=>b.id===length);
+  return (!booking||bookingOf(trip)===booking)&&(!bucket||(nightsOf(trip)>=(bucket.min??0)&&nightsOf(trip)<=(bucket.max??Infinity)));};
+// `busy` = every voyage, any status (one boat: a sailing anywhere takes the day); `drydocks` = [{start,end}];
+// `filters` = the list's chips, so a filtered list and the calendar colour the same days (amendment C);
+// `regions` = the map's regions, for each region's minimum nights.
+function dayStatus(trips, location, key, today=dateKey(), {busy=trips, drydocks=[], filters={}, regions=[], movements=[], ports={}}={}) {
   if(key<today) return 'unavailable';
   const on=t=>t.start<=key&&t.end>=key;
   if(drydocks.some(on))return 'drydock';
-  if(!busy.some(on)&&!trips.some(on))return 'open';
+  if(!busy.some(on)&&!trips.some(on))return windowOffered(freeWindow(key,today,{trips,busy,drydocks}),location,filters,regions,{movements,ports})?'open':'unavailable';
   // A hold or booking wins over an overlapping available record: red 'booked' (owner 6 Nov: booked CMS trips show red).
   // Anything else that takes the day (dry dock, a sailing under way, the boat away on an open trip) is 'unavailable' = On request.
   const taken=t=>t.status==='booked'||t.status==='tentative';
   const here=scoped(trips,location).filter(on);
   if(here.some(taken))return 'booked';
-  if(here.length&&here.every(t=>t.status==='available'&&t.start>=today))return 'available';
+  if(here.length&&here.every(t=>t.status==='available'&&t.start>=today)&&here.some(t=>fitsFilters(t,filters)))return 'available';
   return trips.some(t=>on(t)&&taken(t))||busy.some(t=>on(t)&&taken(t))?'booked':'unavailable';
 }
 const bookableDay=status=>status==='available'||status==='open';
@@ -107,14 +224,18 @@ function rangeCells(year, month, trips, today=dateKey(), extra={}) {
 }
 // Map highlight: opacity of each region's bronze islands.
 // Bronze only on hover (overview) or for the selected region; nothing is tinted at rest.
-function regionGlow(ids, {view, activeRegion=null, hovered=null}) {
-  return Object.fromEntries(ids.map(id=>[id,view!=='world'?(id===activeRegion?.35:0):id===hovered?1:0]));
+// `lit`: on the Indonesia view, regions with something open in the month chosen on the strip (amendment I) glow softly.
+function regionGlow(ids, {view, activeRegion=null, hovered=null, lit=[]}) {
+  return Object.fromEntries(ids.map(id=>[id,view!=='world'?(id===activeRegion?.35:0):id===hovered?1:lit.includes(id)?.45:0]));
 }
 // Contact form prefill (kudanil.com/contact reads `interest` and `message`, see contact-prefill.js).
-function contactLink(base, {trip=null, destinationName, range=null}) {
+// Cabins are sold on a hosted expedition (the form's "Hosted Expedition"); the message keeps the card's word "cabins".
+// `wish`: a region the visitor looks at while the boat is elsewhere; the message names it as a wish, not where the boat is.
+function contactLink(base, {trip=null, destinationName, range=null, wish=null}) {
   const interest=trip?.type==='cabin'?'Hosted Expedition':'Private Charter';
   const message=trip
-    ? `Hello, I'm interested in the ${trip.dates} charter in ${destinationName} (${trip.route}, ${trip.nights} nights).${range?` My selected travel dates are ${range}.`:''}`
+    ? `Hello, I'm interested in ${trip.type==='cabin'?'cabins on the':'the'} ${trip.dates} ${trip.type==='cabin'?'hosted expedition':'private charter'} in ${destinationName} (${displayName(trip.route)}, ${trip.nights} nights).${range?` My selected travel dates are ${range}.`:''}`
+    : wish?`Hello, I'm interested in a private charter${range?` around ${range}`:''}, ideally in ${wish}.`
     : `Hello, I'm interested in a private charter in ${destinationName}${range?` around ${range}`:''}.`;
   return `${base}${base.includes('?')?'&':'?'}${new URLSearchParams({interest,message})}`;
 }
@@ -141,7 +262,18 @@ const along=(points,p)=>{
     left-=legs[i];
   }
 };
-function boatPosition(voyages, places, day=dateKey(), seaway=points=>points) {
+// `movements` (boat-movement entries, below) win: the boat sits on a Location entry's pin, or sails a Passing entry's From
+// place to its To place by days elapsed. A day no entry covers falls back to the trip-based position.
+function boatPosition(voyages, places, day=dateKey(), seaway=points=>points, movements=[]) {
+  const moving=movements.find(m=>m.start<=day&&m.end>=day);
+  if(moving){
+    const pin=text=>Object.values(places).find(p=>p.id===text)||routeStops(text,places)[0];
+    if(moving.type==='location'){const at=pin(moving.place);if(at)return {...seaway([at])[0],state:'port',movement:moving,heading:0};}
+    const a=pin(moving.from),b=pin(moving.to);
+    if(a&&b){const path=seaway([a,b]),p=Math.min(1,Math.max(0,(dayNumber(day)-dayNumber(moving.start))/Math.max(1,dayNumber(moving.end)-dayNumber(moving.start))));
+      const at=along(path,p),ahead=along(path,Math.min(1,p+.02)),dir=(u,v)=>!u||!v||u.x===v.x?0:v.x>u.x?1:-1;
+      return {...at,state:'passage',movement:moving,voyage:{stops:[b]},heading:dir(at,ahead)||dir(a,b)};}
+  }
   const list=voyages.map(v=>({...v,stops:routeStops(v.route,places)})).filter(v=>v.start&&v.end&&v.stops.length).sort((a,b)=>a.start.localeCompare(b.start));
   if(!list.length)return null;
   const span=(a,b)=>Math.max(1,dayNumber(b)-dayNumber(a)),done=(a,b)=>Math.min(1,Math.max(0,(dayNumber(day)-dayNumber(a))/span(a,b)));
@@ -230,172 +362,321 @@ function seaRouter(sea) {
   return seaway;
 }
 
-// Schedule snapshot from kudanil.com, 2026-09-14. Replace through the Webflow CMS adapter before publishing.
-// Destinations the CMS lacks (Mentawai) fall back to these definitions inside the mount.
-const DATA_AS_OF = '2026-09-14';
+// ---- CMS rows to trips: one parser for the live Webflow list (webflow-adapter.mjs) and the local staging fixture (map-data.mjs).
+// A row is what the CMS list prints per trip: {id,from,to,status,type,nights,route,stops,activity,img,locations,rate}.
+// Webflow prints dates in the binding's format; read the calendar day as written, never shifted by the visitor's timezone.
+function cmsDate(value) {
+  if(!value)return '';
+  const plain=String(value).trim().match(/^(\d{4}-\d{2}-\d{2})/);
+  if(plain)return plain[1];
+  const date=new Date(value);
+  return Number.isNaN(date.valueOf())?'':dateKey(date);
+}
+// CMS "Trip statuses": Available For Charter / Available For Cabin Booking / Booked.
+const cmsStatus=value=>/booked/i.test(value)?'booked':/tentative/i.test(value)?'tentative':/available/i.test(value)?'available':'unavailable';
+const dayKey=n=>new Date(n*864e5).toISOString().slice(0,10);
+// One short date range everywhere (owner, 2 Dec 2026: "simplify it"): "1–31 Dec 2027", "30 Oct – 11 Nov 2027",
+// "28 Dec 2027 – 4 Jan 2028", "5 Dec 2026".
+function datesLabel(start, end=start) {
+  if(!start||!end)return '';
+  const f=(key,opts)=>new Intl.DateTimeFormat('en-GB',{...opts,timeZone:'UTC'}).format(new Date(`${key}T00:00:00Z`));
+  const sameYear=start.slice(0,4)===end.slice(0,4),sameMonth=sameYear&&start.slice(5,7)===end.slice(5,7);
+  if(start===end)return f(start,{day:'numeric',month:'short',year:'numeric'});
+  if(sameMonth)return `${+start.slice(8)}–${f(end,{day:'numeric',month:'short',year:'numeric'})}`;
+  return `${f(start,{day:'numeric',month:'short',...(sameYear?{}:{year:'numeric'})})} – ${f(end,{day:'numeric',month:'short',year:'numeric'})}`;
+}
+// shortcut: the CMS has no Kaimana or Forgotten Islands (inside Banda) locations yet, so trips naming them get the pin; drop once Mariza can tag them.
+const CMS_UNTAGGED=[['kaimana',/kaimana/i],['kupang',/kupang/i],['alor',/\balor\b/i],['wetar',/wetar/i],['romang-island',/romang/i],
+  ['damar-island',/damar/i],['serua-island',/serua/i],['manuk-island',/manuk/i],['watubela',/watubela/i]];
+// A To date before From (a wrong year typed in the CMS) would drop the trip from the calendar: keep the day and month, take
+// the first year that ends after the start, and warn so staff can fix the row.
+function cmsDates(row, warn) {
+  const start=cmsDate(row.from),end=cmsDate(row.to);
+  if(!start||!end||end>=start)return {start,end};
+  const [,month,day]=end.split('-').map(Number),year=Number(start.slice(0,4)),at=y=>dateKey(new Date(y,month-1,day));
+  const fixed=at(year)>=start?at(year):at(year+1);
+  warn(`Kudanil map: trip "${row.route}" from ${start} ends ${end}, before it starts. Showing ${fixed}; fix the To date in the CMS.`);
+  return {start,end:fixed,endFixed:true};
+}
+function rowLocations(row) {
+  const named=`${row.route||''} ${row.stops||''}`;
+  let locations=(row.locations||[]).filter(Boolean);
+  // Mentawai trips are rarely tagged in the CMS; their route/stops always name Padang or the Mentawais.
+  if(!locations.length&&/padang|mentawai/i.test(named))locations=['mentawai'];
+  if(locations.length)for(const [id,pattern] of CMS_UNTAGGED)if(pattern.test(named)&&!locations.includes(id))locations.push(id);
+  return locations;
+}
+const bookingWord=t=>t.type==='cabin'?'cabins':'private charter';
+function tripsFromRows(rows, warn=console.warn) {
+  const trips=rows.map(row=>{
+    const {start,end,endFixed}=cmsDates(row,warn),route=row.route||'',stops=row.stops||'';
+    return {id:row.id||'',start,end,dates:datesLabel(start,end),status:cmsStatus(row.status),
+      type:/cabin/i.test(`${row.type} ${row.status}`)?'cabin':'exclusive',nights:Number(row.nights)||0,img:row.img||'',
+      route,stops,activity:row.activity||'',locations:rowLocations(row),...(endFixed?{endFixed}:{})};
+  }).filter(t=>t.start&&t.end&&t.end>=t.start&&t.route&&t.locations.length);
+  // One boat: two available sailings on overlapping dates cannot both sail. Staff decide which is real; the page lists both.
+  const open=trips.filter(t=>t.status==='available');
+  open.forEach((a,i)=>open.slice(i+1).filter(b=>a.start<=b.end&&b.start<=a.end).forEach(b=>warn(`Kudanil map: two available sailings overlap, `+
+    `"${a.route}" ${a.dates} (${bookingWord(a)}) and "${b.route}" ${b.dates} (${bookingWord(b)}). One boat: set one to Booked or fix its dates in the CMS.`)));
+  return trips;
+}
+// ---- Boat movements (proposed CMS collection "Boat movements", KNOWLEDGE/cms.md; Mariza keeps it up to date).
+// A row: {type:'Location'|'Passing', fromPlace, toPlace, from, to, place}. Location = where the boat stays (`place` = the
+// ticked destination pin id); Passing = sailing From place to To place (names as in a route) between the From and To dates.
+function movementsFromRows(rows=[]) {
+  return rows.map(r=>{const start=cmsDate(r.from),end=cmsDate(r.to)||start;
+    return {type:/pass/i.test(r.type)?'passing':'location',start,end,from:String(r.fromPlace||'').trim(),to:String(r.toPlace||'').trim(),place:String(r.place||'').trim()};})
+    .filter(m=>m.start&&m.end>=m.start&&(m.type==='passing'?m.from&&m.to:m.place));
+}
+// Passing days take the boat (one boat): as busy voyages they read On request on the calendar, never free and never dead
+// (Kudanil, answer 10: guests can ask to join a crossing).
+const passingVoyages=movements=>movements.filter(m=>m.type==='passing')
+  .map(m=>({start:m.start,end:m.end,route:`${m.from} - ${m.to}`,status:'passing',locations:[]}));
+// Every trip, any status and with or without map destinations, for the boat marker, busy days and free windows.
+const voyagesFromRows=rows=>rows.map(row=>{const {start,end}=cmsDates(row,()=>{});
+  return {start,end,route:row.route||'',status:cmsStatus(row.status),locations:rowLocations(row)};}).filter(v=>v.start&&v.end&&v.route);
+
+// ---- Undecided Kudanil defaults (MAP-LOGIC.md). Change here, nowhere else.
+// Display names, the ONE place for every region, destination and port name on the page (owner, 2 Dec 2026: consistent
+// across the site, capital first letters). Region names: Mariza's list of 2 Dec 2026 (ANSWERS-MARIZA-2026-12-02.md).
+const NAMES={
+  // Regions (the 4 Kudanil destinations)
+  'mentawai-islands':'The Mentawais and Outer Islands', 'komodo-beyond':'Beyond Komodo', 'banda-spice-island':'Banda and The Spice Islands', 'raja-ampat-papua':'Raja Ampat and Papua',
+  // Destinations and ports
+  'mentawai':'Mentawai Islands', 'sumbawa':'Sumbawa', 'komodo':'Komodo', 'labuan-bajo':'Labuan Bajo', 'sumba':'Sumba', 'buru-island':'Buru Island', 'seram-island':'Seram Island', 'bandaneira':'Banda Neira', 'sorong':'Sorong', 'waigeo':'Waigeo', 'raja-ampat':'Raja Ampat', 'misool':'Misool', 'kaimana':'Kaimana', 'kupang':'Kupang', 'alor':'Alor', 'wetar':'Wetar', 'romang-island':'Romang', 'damar-island':'Damar', 'serua-island':'Serua', 'manuk-island':'Manuk', 'watubela':'Watubela', 'padang':'Padang', 'ambon':'Ambon', 'tambolaka':'Tambolaka',
+};
+// Rates: never shown (Kudanil, 24 Nov 2026). Cards and enquiries say "Contact us for rates".
+const RATES_LINE='Contact us for rates';
+// Airports: nearest commercial airport per embark/disembark port, real IATA codes only. Ports not listed show no airport.
+const PORT_AIRPORTS={
+  'sorong':{name:'Sorong',code:'SOQ'},'kaimana':{name:'Kaimana',code:'KNG'},'kupang':{name:'Kupang',code:'KOE'},
+  'tambolaka':{name:'Tambolaka',code:'TMC'},'padang':{name:'Padang',code:'PDG'},'ambon':{name:'Ambon',code:'AMQ'},
+  'labuan bajo':{name:'Labuan Bajo',code:'LBJ'},
+};
+// One spelling per destination in our UI, whatever the CMS route text says: "Mentawais" in a route or stops line is the
+// Mentawai Islands destination pin (the region's own name, "The Mentawais and Outer Islands", is left alone); "Bajo" alone is
+// Labuan Bajo (Mariza's route "Bajo - Kupang").
+const DISPLAY_NAMES=[[/\b(?:the\s+)?mentawais?\b(?!\s+(?:islands|and\s+outer))/gi,NAMES.mentawai],[/(?<!labuan\s)\bbajo\b/gi,'Labuan Bajo']];
+// Guest-facing words for each dayStatus (6 Nov wording rule: never "dry dock").
+const DAY_WORDS={available:'Available',open:'Available',booked:'Booked',unavailable:'On request',drydock:'On request'};
+const BOOKING_LABELS={charter:'Private charter',cabins:'Cabins'};
+const LENGTH_BUCKETS=[{id:'short',label:'Up to 7 nights',max:7},{id:'mid',label:'8 to 10 nights',min:8,max:10},{id:'long',label:'11+ nights',min:11}];
+const OPEN_ENTRY_TITLE='Available for private charter';
+// The one button of an empty month or a free window (meeting 24 Nov 2026: obvious, replaces "No charters").
+const GET_IN_TOUCH='Get in touch to plan your next adventure';
+
+const displayName=text=>DISPLAY_NAMES.reduce((out,[pattern,name])=>out.replace(pattern,name),String(text??''));
+// "Sorong - Kaimana" splits on the dash; "Kupang Alor Banda Neira Ambon" (no dash) takes the first and last known port.
+function routePorts(route) {
+  const text=displayName(route).trim(),parts=text.split(/\s+[-–—]\s+/).filter(Boolean);
+  if(parts.length>1)return {embark:parts[0],disembark:parts.at(-1)};
+  const lower=text.toLowerCase(),found=Object.keys(PORT_AIRPORTS).filter(p=>lower.includes(p))
+    .sort((a,b)=>lower.indexOf(a)-lower.indexOf(b));
+  return {embark:found.length?PORT_AIRPORTS[found[0]].name:null,disembark:found.length?PORT_AIRPORTS[found.at(-1)].name:null};
+}
+const portAirport=port=>{const a=String(port).toLowerCase().split(/\s*\/\s*|\s+or\s+/).map(p=>PORT_AIRPORTS[p]).find(Boolean);
+  return a?{...a,label:`${a.name} (${a.code})`}:null;};
+// Route text names some places by another word ("Spice Islands & Raja Ampat" for a Banda Neira call, Tambolaka for Sumba).
+const ROUTE_ALIASES={bandaneira:['spice'],sumba:['tambolaka']};
+const bookingOf=trip=>trip.type==='cabin'?'cabins':'charter';
+const nightsOf=trip=>trip.nights||dayNumber(trip.end)-dayNumber(trip.start);
+const isOpen=trip=>trip.status==='available';
+// Everything a sailing card shows, in words. `locations`/`regions` are the map's lists (LOCATIONS, REGIONS).
+function sailingDetails(trip, {locations=[], regions=[]}={}) {
+  const booking=bookingOf(trip),state=isOpen(trip)?'available':'booked',nights=nightsOf(trip),{embark,disembark}=routePorts(trip.route);
+  const port=name=>name&&{name,airport:portAirport(name)};
+  // Route order: where each place is first named in "embark, stops, disembark" (CMS tick order is arbitrary).
+  const parts=displayName(trip.route).split(/\s+[-–—]\s+/),text=` ${[parts[0],displayName(trip.stops),parts.slice(1).join(' ')].join(' ').toLowerCase()} `;
+  const at=id=>{const name=(locations.find(l=>l.id===id)?.name||id).toLowerCase(),words=[name,name.split(' ')[0],...(ROUTE_ALIASES[id]||[])];
+    for(const w of words){const m=text.match(new RegExp(`[^a-z]${w}s?[^a-z]`));if(m)return m.index;}return Infinity;};
+  const order=[...trip.locations].sort((a,b)=>at(a)-at(b)),first=r=>Math.min(...r.members.map(m=>order.indexOf(m)).filter(i=>i>=0));
+  const inRegions=regions.filter(r=>r.members.some(m=>trip.locations.includes(m))).sort((a,b)=>first(a)-first(b)).map(({id,name})=>({id,name}));
+  const visits=order.map(id=>locations.find(l=>l.id===id)).filter(Boolean).map(({id,name})=>({id,name}));
+  return {id:trip.id,start:trip.start,end:trip.end,dates:trip.dates,nights,
+    // Private charters are flexible from the region's minimum (Kudanil, 24 Nov 2026); cabins and crossings keep their fixed nights.
+    nightsLabel:booking==='charter'&&state==='available'&&inRegions.length<2?`From ${tripMinNights(trip,regions)} nights`:`${nights} ${nights===1?'night':'nights'}`,
+    booking,state,bookingLabel:state==='booked'?'Booked':`${BOOKING_LABELS[booking]} · Available`,
+    regions:inRegions,crossing:inRegions.length>1?`From ${inRegions[0].name} to ${inRegions.at(-1).name}`:null,
+    // The card's Visits line is the CMS stops text (route order, complete: "Telos & Banyak Islands"); `visits` light the map.
+    visits,visitsLabel:displayName(trip.stops)||visits.map(v=>v.name).join(', '),
+    embark:port(embark),disembark:port(disembark),
+    route:displayName(trip.route),stops:displayName(trip.stops),activity:trip.activity,img:trip.img,trip};
+}
+const monthBounds=({year,month})=>[dayKey(Date.UTC(year,month,1)/864e5),dayKey(Date.UTC(year,month+1,0)/864e5)];
+// Schedule list filters. `booking` 'charter'|'cabins', `length` a LENGTH_BUCKETS id, `ids` location ids (a region's members).
+// Booked sailings are hidden unless `showBooked`; `bookedCount` feeds the "Show booked sailings (n)" toggle.
+function filterSailings(trips, {ids=null, month=null, from=null, to=from, booking=null, length=null, showBooked=false}={}, today=dateKey()) {
+  const [first,last]=month?monthBounds(month):[];
+  const match=notSailed(trips,today).filter(t=>(!ids||t.locations.some(id=>ids.includes(id)))&&(!month||(t.start<=last&&t.end>=first))
+    &&overlapsRange(t,from,to||from)&&fitsFilters(t,{booking,length}));
+  return {sailings:match.filter(t=>showBooked||isOpen(t)).sort((a,b)=>isOpen(b)-isOpen(a)||a.start.localeCompare(b.start)),
+    bookedCount:match.filter(t=>!isOpen(t)).length};
+}
+// The period a list covers: the month, the chosen dates, or (neither) today through the last browsable month.
+function periodOf(trips, {month=null, from=null, to=from}, today) {
+  const [first,last]=month?monthBounds(month):from?[from,to||from]:[today,monthBounds(monthRange(trips,null,today).max)[1]];
+  return [first<today?today:first,last];
+}
+const eachDay=(first,last,fn)=>{for(let n=dayNumber(first);n<=dayNumber(last);n++)fn(dayKey(n));};
+// Rule 11: the list = sailings (filterSailings) plus every offered free window in the period as an "Open for private charter"
+// entry, so green calendar days always have a line in the list. `extra` is the calendar's {busy, drydocks}; the list's own
+// booking/length chips reach dayStatus too, so a filtered calendar and a filtered list colour and list the same days.
+const withFilters=(options,extra)=>({...extra,filters:{booking:options.booking??null,length:options.length??null}});
+function scheduleEntries(trips, options={}, today=dateKey(), extra={}) {
+  const [first,last]=periodOf(trips,options,today),info=withFilters(options,extra),windows=[];let run=null;
+  eachDay(first,last,key=>{
+    if(dayStatus(trips,options.ids??null,key,today,info)!=='open'){run=null;return;}
+    if(run)run.end=key;else windows.push(run={start:key,end:key});
+  });
+  // `near`: places of the voyages either side, where the boat is; `nights`: the whole window (Infinity when nothing follows).
+  const open=w=>{const {nights,before,after,end:windowEnd}=freeWindow(w.start,today,{trips,...extra});
+    const region=boatRegion({...w,before,after},{movements:extra.movements,ports:extra.ports,regions:extra.regions||[]});
+    // Festive minimum over the whole free window (it may run on past the month shown).
+    const minNights=Math.max(region?regionMinNights(region):MIN_NIGHTS_DEFAULT,festiveMinimum(w.start,windowEnd||`${+w.start.slice(0,4)+1}-12-31`));
+    return {kind:'open',state:'available',...w,days:dayNumber(w.end)-dayNumber(w.start)+1,dates:datesLabel(w.start,w.end),title:OPEN_ENTRY_TITLE,region,minNights,
+      nights,near:[...new Set([before,after].flatMap(v=>v?.locations||[]))]};};
+  return [...filterSailings(trips,options,today).sailings.map(trip=>({kind:'sailing',state:isOpen(trip)?'available':'booked',start:trip.start,end:trip.end,trip})),
+    ...windows.map(open)].sort((a,b)=>(a.state==='booked')-(b.state==='booked')||a.start.localeCompare(b.start));
+}
+// One summary for the month header, the picker dot and the list, so they cannot contradict (REPRO item 6).
+function periodSummary(trips, options={}, today=dateKey(), extra={}) {
+  const [first,last]=periodOf(trips,options,today),info=withFilters(options,extra),days={available:0,open:0,booked:0,onRequest:0};
+  eachDay(first,last,key=>{const s=dayStatus(trips,options.ids??null,key,today,info);days[s==='available'||s==='open'||s==='booked'?s:'onRequest']++;});
+  const entries=scheduleEntries(trips,options,today,extra),sailings=entries.filter(e=>e.kind==='sailing'&&e.state==='available').length;
+  const openWindows=entries.filter(e=>e.kind==='open').length,count=`${sailings} available ${sailings===1?'trip':'trips'}`;
+  const headline=sailings&&openWindows?`${count}, plus dates for a private charter`:sailings?count:openWindows?OPEN_ENTRY_TITLE:'On request';
+  return {days,hasAvailability:days.available+days.open>0,sailings,openWindows,entries,headline};
+}
+// Label under each region name on the map: open sailings overall, independent of the calendar month (rule 9), narrowed by
+// the visitor's filters (amendment C).
+const sailingsLabel=n=>n?`${n} available ${n===1?'trip':'trips'}`:'On request';
+function regionSummary(trips, regions, today=dateKey(), filters={}) {
+  return Object.fromEntries(regions.map(r=>{const open=filterSailings(trips,{ids:r.members,...filters},today).sailings.length;
+    return [r.id,{open,label:sailingsLabel(open)}];}));
+}
+
+// Destinations, regions and the staging schedule fixture. Live trips come through the Webflow CMS adapter.
+// Destinations the CMS lacks (Mentawai) fall back to these definitions inside the mount. Display names come from NAMES (map-model.mjs).
+const named=point=>({...point,name:NAMES[point.id]});
+const DATA_AS_OF = '2026-11-23';
 const LOCATIONS = [
   // Pins, region pins and ports matched to islands on the live bespoke-expeditions art (assets/map-land.svg), 2026-10-27.
-  {id:'mentawai', name:'Mentawai Islands', x:12.45, y:48.98, label:'right'},
-  {id:'sumbawa', name:'Sumbawa', x:50.51, y:72.15, label:'left'},
-  {id:'komodo', name:'Komodo', x:52.99, y:72.55, label:'top'},
-  {id:'labuan-bajo', name:'Labuan Bajo', x:54.50, y:72.34, label:'right'},
-  {id:'sumba', name:'Sumba', x:52.94, y:76.04, label:'bottom'},
-  {id:'buru-island', name:'Buru Island', x:67.81, y:53.79, label:'left'},
-  {id:'seram-island', name:'Seram Island', x:72.85, y:52.54, label:'right'},
-  {id:'bandaneira', name:'Banda Neira', x:73.66, y:59.43, label:'bottom'},
-  {id:'sorong', name:'Sorong', x:77.57, y:44.07, label:'right'},
-  {id:'waigeo', name:'Waigeo', x:76.35, y:40.87, label:'top'},
-  {id:'raja-ampat', name:'Raja Ampat', x:75.74, y:44.51, label:'left'},
-  {id:'misool', name:'Misool', x:75.04, y:48.32, label:'bottom'},
+  {id:'mentawai', x:12.52, y:48.98, label:'right'},
+  {id:'sumbawa', x:50.51, y:72.15, label:'left'},
+  {id:'komodo', x:52.99, y:72.55, label:'top'},
+  {id:'labuan-bajo', x:54.50, y:72.34, label:'right'},
+  {id:'sumba', x:52.94, y:76.04, label:'bottom'},
+  {id:'buru-island', x:67.81, y:53.79, label:'left'},
+  {id:'seram-island', x:72.85, y:52.54, label:'right'},
+  {id:'bandaneira', x:73.66, y:58.58, label:'bottom'},
+  {id:'sorong', x:77.6, y:44.15, label:'right'},
+  {id:'waigeo', x:76.48, y:41.38, label:'top'},
+  {id:'raja-ampat', x:75.74, y:44.51, label:'left'},
+  {id:'misool', x:75.04, y:48.32, label:'bottom'},
   // Placed where the owner marked it on the region view (2026-11-06), south coast of the Bird's Head.
-  {id:'kaimana', name:'Kaimana', x:77.53, y:46.85, label:'bottom'},
+  {id:'kaimana', x:77.53, y:46.85, label:'bottom'},
   // Forgotten Islands, from the designer's November 2026 map (pins snapped to the matching islands of this art).
   // Serua and Manuk islands were missing from the traced art; grafted from the designer SVG, pins on them.
-  {id:'kupang', name:'Kupang', x:61.84, y:75.95, label:'bottom'},
-  {id:'alor', name:'Alor', x:63.75, y:71.33, label:'top'},
-  {id:'wetar', name:'Wetar', x:66.89, y:69.73, label:'bottom'},
-  {id:'romang-island', name:'Romang', x:69.38, y:68.89, label:'bottom'},
-  {id:'damar-island', name:'Damar', x:71.74, y:67.31, label:'right'},
-  {id:'serua-island', name:'Serua', x:74.89, y:65.49, label:'right'},
-  {id:'manuk-island', name:'Manuk', x:74.31, y:62.67, label:'right'},
-  {id:'watubela', name:'Watubela', x:78.07, y:58.33, label:'right'},
-];
+  {id:'kupang', x:61.96, y:75.98, label:'bottom'},
+  {id:'alor', x:63.75, y:71.33, label:'top'},
+  {id:'wetar', x:66.89, y:69.73, label:'bottom'},
+  {id:'romang-island', x:69.38, y:68.89, label:'top'},
+  {id:'damar-island', x:71.74, y:67.31, label:'bottom'},
+  {id:'serua-island', x:74.89, y:65.49, label:'right'},
+  {id:'manuk-island', x:74.31, y:62.67, label:'right'},
+  {id:'watubela', x:78.13, y:58.56, label:'right'},
+].map(named);
 // West to east. Names and anchors match kudanil.com/bespoke-expeditions.
 // A region with one member opens that destination directly.
 // cameraScale multiplies the fitted regional zoom (below 1 frames the region farther out).
 // `image`: the region's hero photo from kudanil.com/bespoke-expeditions, resized to 1040px for the schedule sidebar banners.
 const REGIONS = [
-  {id:'mentawai-islands', name:'Mentawai Islands', anchor:'mentawai-islands',
-   x:7.68, y:48.84, label:'right', cameraScale:.22, members:['mentawai'], image:'region-mentawai.jpg'},
+  {id:'mentawai-islands', anchor:'mentawai-islands',
+   x:7.68, y:48.84, label:'right', cameraScale:.3, members:['mentawai'], image:'region-mentawai.jpg'},
   // Region pins sit on open water beside their islands (tools/region-pin-sea.mjs) so the bronze hover never merges with bronze land.
   // .72 framing was tuned with Sumba in the group.
-  {id:'komodo-beyond', name:'Beyond Komodo', anchor:'komodo-beyond',
+  {id:'komodo-beyond', anchor:'komodo-beyond',
    x:52.60, y:66.40, label:'top', cameraScale:.72, members:['sumbawa','komodo','labuan-bajo','sumba'], image:'region-komodo.jpg'},
-  {id:'banda-spice-island', name:'Banda & Spice Islands', anchor:'banda-spice-island',
+  {id:'banda-spice-island', anchor:'banda-spice-island',
    // Banda sits in the Banda Sea south of Seram and Raja Ampat on the Bird's Head, far enough apart to stay separate on phones.
-   x:70.18, y:61.34, label:'bottom', cameraScale:.7, members:['buru-island','seram-island','bandaneira'], image:'region-banda.jpg'},
-  // Split from Banda & Spice Islands (designer map, November 2026). No hero photo on kudanil.com yet, Banda's stands in.
-  {id:'forgotten-islands', name:'Forgotten Islands', anchor:'forgotten-islands',
-   x:73.05, y:76.62, label:'top', cameraScale:.9, members:['kupang','alor','wetar','romang-island','damar-island','serua-island','manuk-island','watubela'], image:'region-banda.jpg'},
-  {id:'raja-ampat-papua', name:'Raja Ampat & Papua', anchor:'raja-ampat-papua',
+   // Holds Halmahera and the Forgotten Islands (Kupang to Watubela) again since 2 Dec 2026 (Kudanil: 4 destinations).
+   // `frame`: points the region view also keeps in sight without a pin: Halmahera (lit with Banda, owner 2 Dec 2026, by request only).
+   frame:[{x:69.6,y:33.5},{x:71.6,y:40.5}],
+   x:70.18, y:61.34, label:'bottom', cameraScale:.9, members:['buru-island','seram-island','bandaneira','kupang','alor','wetar','romang-island','damar-island','serua-island','manuk-island','watubela'], image:'region-banda.jpg'},
+  {id:'raja-ampat-papua', anchor:'raja-ampat-papua',
    x:77.73, y:35.88, label:'top', cameraScale:.8, members:['sorong','waigeo','raja-ampat','misool','kaimana'], image:'region-raja.jpg'},
-];
+].map(named);
 const SITE_ANCHORS = Object.fromEntries(REGIONS.map(region=>[region.anchor,[...region.members]]));
-// Every available trip on kudanil.com/schedule-rates as of 2026-09-14 (all 12 paginated pages), from both lists:
-// `type:'exclusive'` = Exclusive charter trips (full-yacht buyouts), `type:'cabin'` = Cabin trips (shared). Booked trips are not included.
-// Destinations are the places named in each route or stops; "Spice Islands" maps to Banda Neira and optional "or X" stops are not tagged.
-const TRIPS = [
-  { start:'2026-08-26', end:'2026-09-05', dates:'26 Aug – 5 Sep 2026', status:'available', type:'exclusive', nights:10, asset:'trip-1.jpg',
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6a7e7ec980a7048a9d159bcc_ombak%202.jpeg',
-    route:'Sumba - Sumbawa - Labuan Bajo', stops:'Komodo National Park, Moyo, Sumbawa or Sumba', activity:'Surf, Cruise and Dive',
-    locations:['labuan-bajo', 'komodo', 'sumbawa', 'sumba'] },
-  { start:'2026-09-07', end:'2026-09-14', dates:'7 Sep – 14 Sep 2026', status:'available', type:'exclusive', nights:7, asset:'trip-2.jpg',
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/68c15538b6915db7202b9977_Komodo.jpg',
-    route:'Labuan Bajo - Sumbawa - Labuan Bajo', stops:'Komodo National Park, Moyo, Flores, or Sumba', activity:'Dive and Cruise, or Surf',
-    locations:['labuan-bajo', 'komodo', 'sumbawa'] },
-  { start:'2026-09-16', end:'2026-09-21', dates:'16 Sep – 21 Sep 2026', status:'available', type:'exclusive', nights:5, asset:'trip-3.jpg',
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6a7e8046b5cbe161ffc1b15a_diving.jpeg',
-    route:'Labuan Bajo - Labuan Bajo', stops:'Komodo National Park, Moyo, Flores, Alor or Sumba', activity:'Dive and Cruise or Surf',
-    locations:['labuan-bajo', 'komodo'] },
-  { start:'2026-09-22', end:'2026-10-04', dates:'22 Sep – 4 Oct 2026', status:'available', type:'exclusive', nights:12,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6a1fe1b7288bfc22a2bde0de_kudanil-explorer-expeditions-culture-savu-8.jpg',
-    route:'Labuan Bajo - Kupang', stops:'Komodo, Flores, Alor, Kupang', activity:'Cruise and Dive',
-    locations:['labuan-bajo', 'komodo', 'alor', 'kupang'] },
-  { start:'2026-10-24', end:'2026-11-05', dates:'24 Oct – 5 Nov 2026', status:'available', type:'cabin', nights:12, asset:'trip-4.jpg',
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/68e324054c60e2add25b3956_Kudanil_JackJohns_LR_27_DJI_0089%20(4).jpg',
-    route:'Ambon - Sorong', stops:'Ambon, Northern Seram & Southern Raja Ampat', activity:'Cruise & Dive',
-    locations:['seram-island', 'sorong', 'raja-ampat'] },
-  // Owner demo 2026-11-02: booked sample (red days), local prototype only.
-  { start:'2026-11-20', end:'2026-11-26', dates:'20 Nov – 26 Nov 2026', status:'booked', type:'exclusive', nights:6,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/68e4a579be58efb30ae6adc3_DJI_20241116090720_0259_D%20(1).jpg',
-    route:'Sorong - Sorong', stops:'Raja Ampat', activity:'Dive or Cruise',
-    locations:['sorong', 'raja-ampat'] },
-  { start:'2026-12-04', end:'2026-12-12', dates:'4 Dec – 12 Dec 2026', status:'available', type:'exclusive', nights:8,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/68e4a579be58efb30ae6adc3_DJI_20241116090720_0259_D%20(1).jpg',
-    route:'Sorong - Sorong', stops:'Raja Ampat', activity:'Sur, Dive or Cruise',
-    locations:['sorong', 'raja-ampat'] },
-  { start:'2027-02-05', end:'2027-02-12', dates:'5 Feb – 12 Feb 2027', status:'available', type:'cabin', nights:7, asset:'trip-5.jpg',
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69b68e30d4ad61ffdabf9bc3_Screenshot%202026-03-15%20184700.png',
-    route:'Sorong - Sorong', stops:'Raja Ampat', activity:'Surf',
-    locations:['sorong', 'raja-ampat'] },
-  { start:'2027-02-26', end:'2027-03-09', dates:'26 Feb – 9 Mar 2027', status:'available', type:'exclusive', nights:11,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6a8ff164cd7764f54d2da3d9_kaimana%206.jpeg',
-    route:'Kaimana - Sorong', stops:'Raja Ampat & Triton Bay', activity:'Cruise & Dive',
-    locations:['kaimana', 'sorong', 'raja-ampat'] },
-  { start:'2027-03-11', end:'2027-03-20', dates:'11 Mar – 20 Mar 2027', status:'available', type:'exclusive', nights:9,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6a8ff1f211c6f0666685f5ca_kaimana%205.jpeg',
-    route:'Sorong - Kaimana', stops:'Raja Ampat & Triton Bay', activity:'Cruise & Dive',
-    locations:['sorong', 'raja-ampat', 'kaimana'] },
-  { start:'2027-06-01', end:'2027-06-08', dates:'1 Jun – 8 Jun 2027', status:'available', type:'exclusive', nights:7,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6aa79dc9438f7b41b4bc84ab_surf%20trip.jpg',
-    route:'Padang - Padang', stops:'Mentawais, Telos & Banyak Islands', activity:'Surf',
-    locations:['mentawai'] },
-  { start:'2027-06-27', end:'2027-07-04', dates:'27 Jun – 4 Jul 2027', status:'available', type:'cabin', nights:7, asset:'trip-6.png',
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69b68f88e6ef5a1e15377753_Screenshot%202026-03-15%20185246.png',
-    route:'Padang - Padang', stops:'Mentawais', activity:'Surf',
-    locations:['mentawai'] },
-  { start:'2027-07-06', end:'2027-07-14', dates:'6 Jul – 14 Jul 2027', status:'available', type:'exclusive', nights:8,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d5092625e3755dc76d9ba1_Screenshot%202026-04-07%20213936.png',
-    route:'Padang - Padang', stops:'Mentawais, Telos & Banyak Islands', activity:'Surf',
-    locations:['mentawai'] },
-  { start:'2027-08-15', end:'2027-08-22', dates:'15 Aug – 22 Aug 2027', status:'available', type:'exclusive', nights:7,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d50a73068a80bdcabe6c4e_Screenshot%202026-04-07%20214513.png',
-    route:'Padang - Padang', stops:'Mentawais, Telos & Banyak Islands', activity:'Surf',
-    locations:['mentawai'] },
-  { start:'2027-08-24', end:'2027-09-03', dates:'24 Aug – 3 Sep 2027', status:'available', type:'exclusive', nights:10,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6a7dc45a53900ab905302b69_ombak%20wayan.jpeg',
-    route:'Padang - Padang', stops:'Mentawais, Telos & Banyak Islands', activity:'Surf',
-    locations:['mentawai'] },
-  { start:'2027-09-05', end:'2027-09-12', dates:'5 Sep – 12 Sep 2027', status:'available', type:'cabin', nights:7, asset:'trip-7.png',
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69b6900184e05f0d6ba80391_Screenshot%202026-03-15%20185449.png',
-    route:'Padang - Padang', stops:'Mentawais', activity:'Surf',
-    locations:['mentawai'] },
-  { start:'2027-10-18', end:'2027-10-30', dates:'18 Oct – 30 Oct 2027', status:'available', type:'exclusive', nights:12,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d50c5cc0c16c4de6614ad1_Screenshot%202026-04-07%20215323.png',
-    route:'Labuan Bajo - Kupang', stops:'Komodo National Park, Flores, Adonara, Lembata & Alor', activity:'Cruise & Dive',
-    locations:['labuan-bajo', 'komodo', 'alor', 'kupang'] },
-  { start:'2027-11-02', end:'2027-11-14', dates:'2 Nov – 14 Nov 2027', status:'available', type:'exclusive', nights:12,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d50d05068a80bdcabf9e9f_Screenshot%202026-04-07%20215612.png',
-    route:'Kupang - Ambon', stops:'Forgotten & Spice Islands', activity:'Cruise & Dive',
-    locations:['kupang', 'bandaneira'] },
-  { start:'2027-11-16', end:'2027-11-28', dates:'16 Nov – 28 Nov 2027', status:'available', type:'exclusive', nights:12,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d50da04e8f0cfa6f69eb79_Screenshot%202026-04-07%20215847.png',
-    route:'Ambon - Sorong', stops:'Spice Islands & Raja Ampat', activity:'Cruise & Dive',
-    locations:['bandaneira', 'sorong', 'raja-ampat'] },
-  { start:'2027-12-18', end:'2027-12-28', dates:'18 Dec – 28 Dec 2027', status:'available', type:'exclusive', nights:11,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d50f840d250cb0babcf0b6_Screenshot%202026-04-07%20220650.png',
-    route:'Sorong - Sorong', stops:'Raja Ampat & West Papua', activity:'Cruise & Dive or Surf',
-    locations:['sorong', 'raja-ampat'] },
-  { start:'2027-12-29', end:'2028-01-09', dates:'29 Dec 2027 – 9 Jan 2028', status:'available', type:'exclusive', nights:11,
-    img:'https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d50f1367625fa4bb377a5a_Screenshot%202026-04-07%20220458.png',
-    route:'Sorong - Sorong', stops:'Raja Ampat & West Papua', activity:'Cruise & Dive or Surf',
-    locations:['sorong', 'raja-ampat'] },
+// Local fixture: the 26 trips the staging CMS list printed on 2026-11-23 (what the owners saw), as raw CMS rows.
+// Parsed by the same tripsFromRows/voyagesFromRows as the live Webflow page. Refresh: node tools/staging-fixture.mjs <raw.json> <date>.
+// Known bad row kept on purpose: 5 Dec 2026 ends "December 12, 2025"; the parser fixes it to 2026 with a console warning.
+const STAGING_ROWS = [ // pulled 2026-11-23
+  {from:"March 10, 2027", to:"March 19, 2027", status:"Booked", type:"Exclusive charter", nights:"9", route:"Sorong - Kaimana", stops:"Raja Ampat, Kaimana", activity:"Cruise & Dive", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6ad2fb56d4aa7b0c5fffa5c8_diving.jpeg", locations:["sorong","raja-ampat"]},
+  {from:"June 1, 2027", to:"June 8, 2027", status:"Booked", type:"Exclusive charter", nights:"7", route:"Padang - Padang", stops:"Mentawais, Telos & Banyak Islands", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6aa79dc9438f7b41b4bc84ab_surf%20trip.jpg", locations:[]},
+  {from:"February 27, 2027", to:"March 8, 2027", status:"Available For Charter", type:"Exclusive charter", nights:"9", route:"Sorong - Sorong", stops:"Raja Ampat", activity:"Surf or Cruise & Dive", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6ad2f6aed4b36f1008f8c528_kaimana%202.jpeg", locations:["sorong","raja-ampat"]},
+  {from:"August 27, 2027", to:"September 3, 2027", status:"Available For Charter", type:"Exclusive charter", nights:"7", route:"Padang - Padang", stops:"Mentawais, Telos & Banyak Islands", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6a7dc45a53900ab905302b69_ombak%20wayan.jpeg", locations:[]},
+  {from:"July 16, 2027", to:"July 28, 2027", status:"Booked", type:"Exclusive charter", nights:"12", route:"Padang - Padang", stops:"Mentawais, Telos & Banyak Islands", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6a7dbae513abdbf41d257508_mentawai.jpeg", locations:[]},
+  {from:"November 13, 2027", to:"November 25, 2027", status:"Available For Charter", type:"Exclusive charter", nights:"12", route:"Ambon - Sorong", stops:"Spice Islands & Raja Ampat", activity:"Cruise & Dive", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d50da04e8f0cfa6f69eb79_Screenshot%202026-04-07%20215847.png", locations:["bandaneira","sorong","raja-ampat"]},
+  {from:"October 30, 2027", to:"November 11, 2027", status:"Available For Charter", type:"Exclusive charter", nights:"12", route:"Kupang Alor Banda Neira Ambon", stops:"Alor, Banda seas, Ambon", activity:"Cruise & Dive", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6acf43e55e4a1f87a3233cf1_dugong.jpg", locations:["kupang","bandaneira"]},
+  {from:"October 3, 2027", to:"October 15, 2027", status:"Booked", type:"Exclusive charter", nights:"12", route:"Kupang - Tambolaka", stops:"Savu Sea & Sumba", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d50b8eccba8a293f477a22_Screenshot%202026-04-07%20214956.png", locations:["sumba"]},
+  {from:"August 15, 2027", to:"August 25, 2027", status:"Available For Charter", type:"Exclusive charter", nights:"10", route:"Padang - Padang", stops:"Mentawais, Telos & Banyak Islands", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d50a73068a80bdcabe6c4e_Screenshot%202026-04-07%20214513.png", locations:[]},
+  {from:"July 30, 2027", to:"August 13, 2027", status:"Booked", type:"Exclusive charter", nights:"14", route:"Padang - Padang", stops:"Mentawais, Telos & Banyak Islands", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d5098147719f5d55f25f42_Screenshot%202026-04-07%20214111.png", locations:[]},
+  {from:"July 6, 2027", to:"July 14, 2027", status:"Available For Charter", type:"Exclusive charter", nights:"8", route:"Padang - Padang", stops:"Mentawais, Telos & Banyak Islands", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d5092625e3755dc76d9ba1_Screenshot%202026-04-07%20213936.png", locations:[]},
+  {from:"June 13, 2027", to:"June 23, 2027", status:"Booked", type:"Exclusive charter", nights:"10", route:"Padang - Padang", stops:"Mentawais, Telos & Banyak Islands", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d50846b52a94fb11150a5d_Screenshot%202026-04-07%20213554.png", locations:[]},
+  {from:"April 23, 2027", to:"April 30, 2027", status:"Booked", type:"Exclusive charter", nights:"7", route:"Tambolaka - Tambolaka", stops:"Sumba", activity:"Surf Trip", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6a153adaf552192b9609d9e7_DJI_20250505014645_0262_DNico%20Novan%20Expindo_%20(1).jpg", locations:["sumba"]},
+  {from:"April 10, 2027", to:"April 22, 2027", status:"Booked", type:"Exclusive charter", nights:"12", route:"Kupang - Tambolaka", stops:"Savu Sea & Sumba", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d505667be507d09271794c_191-dsc02662-1.avif", locations:["sumba"]},
+  {from:"March 21, 2027", to:"April 3, 2027", status:"Booked", type:"Exclusive charter", nights:"13", route:"Kaimana - Kupang", stops:"Raja Ampat & Banda Sea", activity:"Cruise & Dive", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d505187be507d092716483_Screenshot%202026-04-07%20212221.png", locations:["bandaneira","raja-ampat"]},
+  {from:"September 5, 2027", to:"September 12, 2027", status:"Booked", type:"Cabin", nights:"7", route:"Padang - Padang", stops:"Mentawais", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69b6900184e05f0d6ba80391_Screenshot%202026-03-15%20185449.png", locations:[]},
+  {from:"June 27, 2027", to:"July 4, 2027", status:"Available For Cabin Booking", type:"Cabin", nights:"7", route:"Padang - Padang", stops:"Mentawais", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69b68f88e6ef5a1e15377753_Screenshot%202026-03-15%20185246.png", locations:[]},
+  {from:"October 30, 2027", to:"November 11, 2027", status:"Available For Cabin Booking", type:"Cabin", nights:"12", route:"Kupang - Kaimana", stops:"Alor, Forgotten Islands, Triton Bay & Kaimana", activity:"Cruise & Dive", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6af69ba29f04dcc4442ab2f5_kudanil%20and%20kaimana%20waterfall.jpeg", locations:["kupang","alor"]},
+  {from:"December 5, 2026", to:"December 12, 2025", status:"Available For Charter", type:"Exclusive charter", nights:"7", route:"Sorong - Sorong", stops:"Raja Ampat", activity:"Surf or Cruise & Dive", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/68e4a579be58efb30ae6adc3_DJI_20241116090720_0259_D%20(1).jpg", locations:["sorong","raja-ampat"]},
+  {from:"February 14, 2027", to:"February 25, 2027", status:"Available For Charter", type:"Exclusive charter", nights:"11", route:"Sorong - Sorong", stops:"Raja Ampat", activity:"Surf or Cruise & Dive", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6a8ff0d7437e07816ebc4fd3_kaimana%201.jpeg", locations:["sorong","raja-ampat"]},
+  {from:"February 5, 2027", to:"February 12, 2027", status:"Available For Cabin Booking", type:"Cabin", nights:"7", route:"Sorong - Sorong", stops:"Raja Ampat", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69b68e30d4ad61ffdabf9bc3_Screenshot%202026-03-15%20184700.png", locations:["sorong","raja-ampat"]},
+  {from:"January 24, 2027", to:"January 31, 2027", status:"Booked", type:"Exclusive charter", nights:"7", route:"Sorong - Sorong", stops:"Raja Ampat", activity:"Surf Trip", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d50a73068a80bdcabe6c4e_Screenshot%202026-04-07%20214513.png", locations:["sorong","raja-ampat"]},
+  {from:"January 7, 2027", to:"January 21, 2027", status:"Booked", type:"Exclusive charter", nights:"14", route:"Sorong - Sorong", stops:"Raja Ampat", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/68cb99948ea4f2467bca5473_Raja%20Ampat.jpg", locations:["sorong","raja-ampat"]},
+  {from:"December 22, 2026", to:"January 5, 2027", status:"Booked", type:"Exclusive charter", nights:"14", route:"Sorong - Sorong", stops:"Raja Ampat", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/68f18eb218cfd5217bd3c50f_Screenshot%202025-10-17%20083239.png", locations:["sorong","raja-ampat"]},
+  {from:"December 13, 2026", to:"December 20, 2026", status:"Booked", type:"Exclusive charter", nights:"7", route:"Sorong - Sorong", stops:"Raja Ampat", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/68f18df9323d6e1922338c5c_Screenshot%202025-10-17%20082934.png", locations:["sorong","raja-ampat"]},
+  {from:"November 24, 2026", to:"December 3, 2026", status:"Booked", type:"Exclusive charter", nights:"9", route:"Ambon - Sorong", stops:"Spice Islands & Raja Ampat", activity:"Cruise & Dive", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/68e4a6ce853b242ad8ef8a91_Kudanil_JackJohns_LR_200_DJI_0129%20(1).jpg", locations:["bandaneira","sorong","raja-ampat"]},
+  // Not on staging yet: two ALTERNATIVE available trips on overlapping dates Mariza will enter (2 Dec 2026). Staff archive the one
+  // that does not sail; until then the page lists both (and warns in the console that they overlap).
+  {from:"October 18, 2027", to:"October 28, 2027", status:"Available For Charter", type:"Exclusive charter", nights:"10", route:"Bajo - Kupang", stops:"North Flores", activity:"Cruise & Dive", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/6acf43e55e4a1f87a3233cf1_dugong.jpg", locations:["labuan-bajo"]},
+  {from:"October 17, 2027", to:"October 28, 2027", status:"Available For Charter", type:"Exclusive charter", nights:"11", route:"Tambolaka - Kupang", stops:"Savu Seas", activity:"Surf", img:"https://cdn.prod.website-files.com/689eb59b898d833188934dfd/69d50b8eccba8a293f477a22_Screenshot%202026-04-07%20214956.png", locations:["sumba"]},
 ];
-// Ports that start or end voyages but have no destination pin. Estimated by the same lat/lon interpolation as the
-// CMS Kupang pin (Labuan Bajo and Sorong anchors); fine for the boat marker, re-measure before using them as pins.
-const PORTS = {
-  ambon:{x:71.37, y:54.22},
-  tambolaka:{x:52.94, y:76.04}, padang:{x:12.45, y:48.98},
-};
-// Every voyage (any status, archived included) from the Webflow Trips CMS, pulled 2026-10-21, for the boat marker only.
-// In Webflow the adapter passes the live list instead (`voyages` option).
-const VOYAGES = [
-  ['2026-07-24','2026-08-05','Sumba - Labuan Bajo'],['2026-08-07','2026-08-16','Labuan Bajo/Tambolaka - Labuan Bajo/Tambolaka'],
-  ['2026-08-26','2026-09-05','Sumba - Sumbawa - Labuan Bajo'],['2026-09-07','2026-09-14','Labuan Bajo - Sumbawa - Labuan Bajo'],
-  ['2026-09-16','2026-09-21','Labuan Bajo - Labuan Bajo'],['2026-09-28','2026-10-09','Labuan Bajo - Kupang'],
-  ['2026-10-24','2026-11-05','Ambon - Sorong'],['2026-11-06','2026-11-22','Sorong - Ambon'],['2026-11-24','2026-12-03','Ambon - Sorong'],
-  ['2026-12-13','2026-12-20','Sorong - Sorong'],['2026-12-22','2027-01-05','Sorong - Sorong'],['2027-01-07','2027-01-21','Sorong - Sorong'],
-  ['2027-01-24','2027-01-31','Sorong - Sorong'],['2027-02-05','2027-02-12','Sorong - Sorong'],['2027-02-14','2027-02-25','Sorong - Sorong'],
-  ['2027-02-27','2027-03-08','Sorong - Sorong'],['2027-03-10','2027-03-19','Sorong - Kaimana'],['2027-03-21','2027-04-03','Kaimana - Kupang'],
-  ['2027-04-10','2027-04-22','Kupang - Tambolaka'],['2027-04-23','2027-04-30','Tambolaka - Tambolaka'],
-  ['2027-06-01','2027-06-08','Padang - Padang'],['2027-06-13','2027-06-23','Padang - Padang'],['2027-06-27','2027-07-04','Padang - Padang'],
-  ['2027-07-06','2027-07-14','Padang - Padang'],['2027-07-16','2027-07-28','Padang - Padang'],['2027-07-30','2027-08-13','Padang - Padang'],
-  ['2027-08-15','2027-08-25','Padang - Padang'],['2027-08-27','2027-09-03','Padang - Padang'],['2027-09-05','2027-09-12','Padang - Padang'],
-  ['2027-10-03','2027-10-15','Kupang - Tambolaka'],['2027-10-18','2027-10-28','Labuan Bajo - Kupang'],
-  ['2027-10-30','2027-11-13','Kupang Alor Banda Neira Ambon'],['2027-11-15','2027-11-27','Ambon - Sorong'],
-].map(([start,end,route])=>({start,end,route}));
-// Dry dock periods (CMS "Dry Dock" collection on Webflow). Local demo sample only, not real dates.
-const DRYDOCKS = [{start:'2027-09-14', end:'2027-09-30'}];
+// Quiet: the fixture is parsed in every bundle, and its staff warnings would print on the Webflow page about rows that are not in its CMS.
+const TRIPS = tripsFromRows(STAGING_ROWS,()=>{});
+// Embark/disembark ports with no destination pin, drawn with an airport mark in `region` (amendment G) and used by the boat.
+// Lat/lon interpolated from the Labuan Bajo and Sorong pins, then snapped onto land of this art (tools: .tmp/kudanil-qa/1123/fix1-land.mjs).
+// Ports that are also destinations (Sorong, Kaimana, Kupang, Labuan Bajo) wear the mark on their own pin.
+const PORT_PINS = [
+  {id:'padang', x:14.87, y:44.33, label:'right', region:'mentawai-islands'},
+  {id:'ambon', x:71.41, y:54.27, label:'bottom', region:'banda-spice-island'},
+].map(named);
+// Tambolaka sits on Sumba, a hair from the Sumba pin: the boat still routes there, but no second pin is drawn (2 Dec 2026).
+const PORTS = Object.fromEntries([...PORT_PINS,{id:'tambolaka', x:53.2, y:75.72, label:'left', region:'komodo-beyond'}].map(named).map(p=>[p.id,p]));
+// Faint names for the main islands on the Indonesia view, so the regions can be placed (amendment G). Map % like the pins.
+const GEO_LABELS = [
+  {name:'Sumatra', x:17.2, y:40.8}, {name:'Java', x:34.5, y:67.9}, {name:'Bali', x:45.0, y:72.0},
+  {name:'Borneo', x:42.6, y:37.1}, {name:'Sulawesi', x:55.8, y:48.2}, {name:'Papua', x:87.2, y:55.6},
+];
+// Every voyage (any status) for the boat marker and busy days, from the same rows; in Webflow the adapter passes the live list.
+const VOYAGES = voyagesFromRows(STAGING_ROWS);
+// Dry dock periods (CMS "Dry Dock" collection). Staging has none (23 Nov 2026).
+const DRYDOCKS = [];
+// Boat movements, local fixture: Kudanil's real passing dates (Mariza, 24 Nov and 2 Dec 2026, ANSWERS-MARIZA-2026-11-24.md / -12-02.md). In Webflow the
+// adapter reads the proposed "Boat movements" collection instead (KNOWLEDGE/cms.md).
+const MOVEMENT_ROWS = [
+  {type:'Passing', fromPlace:'Ambon', toPlace:'Sorong', from:'2026-11-24', to:'2026-12-03'},
+  {type:'Passing', fromPlace:'Sorong', toPlace:'Kaimana', from:'2027-03-10', to:'2027-03-19'},
+  {type:'Passing', fromPlace:'Kaimana', toPlace:'Kupang', from:'2027-03-21', to:'2027-04-03'},
+  {type:'Passing', fromPlace:'Kupang', toPlace:'Tambolaka', from:'2027-04-10', to:'2027-04-22'},
+  // Approximate (Mariza, 2 Dec 2026): maintenance and the crossing to Padang after the last Sumba trip; first Mentawai trip
+  // 1 Jun 2027; the crossing back to Kupang starts 13 Sep 2027. Exact split unknown until she enters them in the CMS.
+  {type:'Passing', fromPlace:'Tambolaka', toPlace:'Padang', from:'2027-04-30', to:'2027-06-01', approx:true},
+  {type:'Location', place:'mentawai', from:'2027-06-01', to:'2027-09-13', approx:true},
+  {type:'Passing', fromPlace:'Padang', toPlace:'Kupang', from:'2027-09-13', to:'2027-10-03', approx:true},
+  {type:'Passing', fromPlace:'Kupang', toPlace:'Kaimana', from:'2027-10-30', to:'2027-11-11'},
+];
+const MOVEMENTS = movementsFromRows(MOVEMENT_ROWS);
 
 // Generated by tools/gen-sea.mjs from assets/map-land.svg. Land = 1 bit per 5px cell, row-major, LSB first.
 const SEA={w:384,h:216,land:'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMB/jgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAID//wEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAID//wMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAID//wcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD//w8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD+/w8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD8/z8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAD4/z8AAAAAAAAAAAAAAAAAAAAAAP8HAAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAAADw/z8AAAAAAAAAAAAAAAAAAAAAgP8fAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAADg/38AAAAAAAAAAAAcAAAAAAAAwP//AAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAADA//8BAAAAAAAAAAAcAAAAAAAA4P8/AAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAACA//8BAAAAAAAAAAAYAAAAAAAA4P9/AAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAA//8HAAAAAAAAAAAYAAAAAAAA4P9/AAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAA+P8fAAAAAAAAAAAAAAAAAAAA4P8fAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAA8P9/AAAAAAAAAAAAAAAAAAAA4P8/AAAAAAAAABgAAAAAAAAAAAAAAAAAAAAAAAAA4P//AAAAAAAAEAAAAAAAAAAA4P8/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwP//AwAAAAAAEAAAAAAAAAAA4P8PAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwP//BwAAAAAAAAAAAAAAAAAA4P8fAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgP//BwAAAAAAAQAAAQAAAAAA/P8/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAP/+BwAAAAAAAAAAAAAAAAAA/P8/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcAP7/HwAAAAAAAAAAAAAAAAAA/P9/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABwAP7/PwAAAAAAAAAAAAAAAAAA/P//AAAAAAAAAAAAAAwAAAAAAAAAAAAAAAAAAADAAP73PwAAAAAAAAAAAAAAAAAA/v//AQAAAAAAAAAAAA4AAAAAAAAAAAAAAAAAAACAAP7/fwwAAAAAAAAAAAAAAAAA////AQAAAAAAAAAAAA8AAAAAAAAAAAAAAAAAAAAAYPD//x4AAAAAAAAAAAAAAACA////AAAAAAAAAAAAQA4AAAAAAAAAAAAAAAAAAAAAAMD//78BAAAAAAAAQAAAAACA////AAAAAAAAAAAAYAYAAAAAAAAAAAAAAAAAAAAAAAD///8BAAAAAAAAYAAAAAAA////AAAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAD+//8BAAAAAAAAcAAAAACA////AQAAAAAAAAAAeAAAAAAAAAAAAAAAAAAAAAAAAAD8//8DAAAAAAAAcAAAAADA////AwAAAAAAwAAAeAAAAAAAAAAAAAAAAAAAAAAAAAD+//9/AAAAAAAA+AAA8APA////BwAAAAAAwAEAeAwAAAAAAAAAAAAAAAAAAAAA4AD8//9/AAAAAAAA/AEA+Af/////HwAAAAAA8AEAeB8AAAAAAAAAAAAAAAAAAAAA4AH8//9/AAAAAAAA/AMA+L//////PwDABwAA8AAAfB8AAAAAAAAAAAAAAAAAAAAAwAP4//9/AuwAAAAA/g8A/v//////fwDADwAA/AAAPA8AAAAAAAAAAAAAAAAAAAAAgAf4////D+4AAAAA/h/+/////////wDA/wMAfgAA3A8AAAAAAAAAAAAAAAAAAAAAAAf4////T9oAAAAA/v///////////wDk/7+fPwAA2AMAAAAAAAAAAAAAAAAAAAAAAAbw////T5AAAAAA/v////////9/AAD+////HwAA+gEAAAAAAAAAAAAAAAAAAAAAAAbw////FwAAAAAA/v////////8/AAD/////DwAA+AMAAAAAAAAAAAAAAAAAAAAAAADw////fwAAAAAA/v////////8/AAD/////BwAA+A8AAAAAAAAAAAAAAAAAAAAAAADw/////wAAAAAA/v////////8fAIAHAAD+AwAAMAwAAAAAAAAAAAAAAAAAAAAAAADg/////wEAAAAA/P////////8fAIADAAAAAAAAMAAAAAAAAAAAAAAAAAAAAAAAAACD/////8EAAAAA+P////////8fAIABAAAAAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAA/v///8EAAAAA+P////////8fAKABAAAAAAAAMAAAEAAAAAAAAAAAAAAAAAAAAMAA/v//f8ABAAAA+P////////8PAOAAAAAAAAAAMAAE/gAAAAAAAAAAAAAAAAAAAIAA/P///8EDAAAA/P////////8PAMAAAAIAAAAAcQAA/wEAAAAAAAAAAAAAAAAAAIAA+P///0EAAAAA+P////////8fAMABgAEAAAAAbwAAeAAPAAAAAAAAAAAAAAAAAMAA+P//f2AAAAAA+P////////8fAMABYAAAAAAAzwAACIB/AAAAAAAAAAAAAAAAAAAA8P//PyAAAAAA8P////////8fAMABAMAHAAAAjgAAAOD/AAAAAAAAAAAAAAAAAAAA4P//fwAAAAAA8P////////8fAOABAOwHAAAAPwEAAP7/PwAeAAAAAAAAAAAAAAAAwP///wAAAAAA8P////////8PAPADEP4HAAAAAAIAHP//PwA4AAAAAAAAAAAAAAAGwP///w8AAAAAwP////////8DAPAP+D8CAAAAAAAAcP//PxBwAAAAAAAAAAAAAAAOwP///z8AAAAA4P7///////8BAPgf/B8AAAAAAAAwcP//fwDwAAAAAAAAAAAAAAAOgP///z8AAAAAYP7///////8AAPgf/s8PAAAACAAA8P//fwAAAAAAAAAAAAAAAAAeAP///z8AAAAAAPz//////z8AAPj//88PAAAAOAAAwP//fwAAAAAAAAAAAAAAAAAcAP///z8AAgAAAPz//////x8AAPz//8cKAAAAfAAAAPz/fwAAABgAAAAAAAAAAAA8AP7//3/gBwAAAPz//////x8AAPz//wAIDAAA/AAAAOD/PwB+AD8AAAAAAAAAAAAwAP7//3/gBwAAAP7//////w8AAPj/PwAA/AUAAADgA8D//wDwz/8BAAAAAAAAAAAAAPz////wDwAAAPz//////w8AAPj/NwAA/v0AAADwA8D/fwAAwf8HAAAAAAAAAAAAAPz////zDwAAAPz//////w8AAPz/DwAADEAAAACAAcD/fwEAgP8fAAAAAAAAAAAAAfz///8DDwAAAPz//////x8AAP7/HwAAAEAAAAAAAID/fwAA8P8/AAAAAAAAAAAAA/z///8DDgAAAPj//////x8AAP7/PwAAAEAAAAAAAAAAcAAA//8/AAAAAAAAAAAAAPj///9/HgAAAPj//////x8AAP7/fwAAAIAAAAAAAACA8AAA//8/AAAAAAAAAAAACPD//////AEBAPj//////x8AAP///wAAAAAAAAAAAADA/waA//8/AAAAAAAAAAAAGOD//////YAPAPj//////w8AgP+//wAAAAAAAAAAAIDn/wfA//8/AAAAAAAAAAAAMMD/////fYAPAPD//////w8AwP8P/wEAAAAAAEAOAMD//wfg//8/AAAAAAAAAAAAYMD/////86EPANj//////wcAgP8H/wMAAAAAgP8/AMD//x/g//8/AAAAAAAAAAAAYID/////x4APAAAG//3//wcAgP8D/wMAAAAYgP//AwD+/w/w//8/AAAAAAAAAAAAQAD/////B4AEAAAA//n//wcAgP8H/wcAAID/UP//BwD4/x/8//8/AAAAAAAAAAAAAAD+////BwAAAAAA/8D//wcAgP+H/wcAAID/SN7/DwD4/z/8//8/AAAAAAAAAAAAAAD8////AwAAAAAAI8D4/w8AgP+H/wMAAID/QQzEHwDg//////8/AAAAAAAAAAAAAAD4////AQAAAAAAAADg/w8AAPCH/wMBAAD/AR8AHwDg+/////8/AAAAAAAAAAAAAADg////AQAAAAAAAADAfwYAAPAP/wcAAAD+wAEAHADw8/////8/AAAAAAAAAAAAAADg////AwAAAAAAAADAHwYAAPAH/g8AAAAwAAAAEADw4/////8/AAAAAAAAAAAAAADg////AwAAAAAAAADABwYAAOAH/B8AAAAAAwAAAADwwf////8/AAAAAAAAAAAAAADA////AQAAAAAAAADAAQAAAOAH8N8DAAAAAAAAAABgAPj///8/AAAAAAAAAAAAAACA////AQAAAAAAAAAAAAAAAOAH8P8BAAAAAAAAAAAAAPj///8/AAAAAAAAAAAAAAAA/v//AQAAAAAAAAAAAAAAAOAH8H8AAAAAAAAIAAAAAOD///8/AAAAAAAAAAAAAAAA/P//AwAAAAAAAAAAAAAAAOAH8K8BAAAAAABMAAAAAID///8/AAAAAAAAAAAAAAAA+P//AwAAAAAAAAAAAAAAAOAH8MEBAAAAAABkAAAAAADA//8/AAAAAAAAAAAAAAAA4P//AwAAAAAAAAAAAAAAAPAH8PgBAAAAAAB+AAAAAAAA//8/AAAAAAAAAAAAAAAAwP//AwAAAAAAAAAAAAAAAPAH4PwAAAAAAAAAAAAAAAAA/P8/AAAAAAAAAAAAAAAAAP//AwAAAAAAAAAAAAAAAPAHAPwAAAAAAAAAAAAAAAAAwP8/AAAAAAAAAAAAAAAAAP7/AQAAAAAAAAAAAAAAAPADgNwAAAAAAAAAAAAAAAAAAP8/AAAAAAAAAAAAAAAAAPz/AQAAAAAAAAAAAAAAAPgHwPwBAAAAAAAAAAAAAAAAAPw/AAAAAAAAAAAAAAAAAPj/AQAAAAAAAAAAAAAAAPgHwPwRAAAAAAAAAAAAAAAAAPg/AAAAAAAAAAAAAAAAAPD/AQAAAAAAAAAAAAAAAPgPgHAgAAAAAAAAAABAAAQAAOA/AAAAAAAAAAAAAAAQAODOAQAAAAAAAAAAAAAAAHAAAHAAAAAAAAAAAABYAA4AAMA/AAAAAAAAAAAAAAAAAMCMAQAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAogA8AAMA/AAAAAAAAAAAAAAAAAIAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAoAA8AAIA/AAAAAAAAAAAAAAAAAAAAPBwAAAAAAAAAAAAAAAAYAAAAAAAAAAAAAAAAAA8AAAA/AAAAAAAAAAAAAAAAAAAA/j8AAAAAAAAAAAAAAAAYAAAAAAAAAAAAAAAAgA8AAAA/AAAAAAAAAAAAAAAAAAAA/v8TAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAwA8AAAA/AAAAAAAAAAAAAAAAAAAA/v8/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgBcAAAA+AAAAAAAAAAAAAAAAAAAA//8/AIADAAAAAAAAAAAAAAAAAAAAAAAAAAAAwA8AAAA8AAAAAAAAAAAAAAAAAACQ//9/AIAnAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAsAAAA4AAAAAAAAAAAAAAAAAADg////AMD/AAAAAAAAAAAAAAAAAAAAAAAAAAQAwAEAAAA8AAAAAAAAAAAAAAAAAACA+P///+3/P/8DGAAAAAAAAAAAAAAAAAAAAAAAgAAAAAA8AAAAAAAAAAAAAAAAAAAA4P////////8DCAAAAAAgAAAAAAAAAAAAAAAAAAAAAAA8AAAAAAAAAAAAAAAAAAAAwP////////8AgAAAAAAgAAAAAAAAAAgAADgAAAAAAAAwAAAAAAAAAAAAAAAAAAAA4P///////wAAAAAAAAAAAAAAAAAAAAAAAAwAAAAAAAA4AAAAAAAAAAAAAAAAAAAAwP///////wAAAAAAAAAAAAAAAAAAAAAAAA4AAAAAAAAgAAAAAAAAAAAAAAAAAAAAAOD//////wAAAAAAAAAAAAAAAAAAAAAAIA8AAAAAAIAvAAAAAAAAAAAAAAAAAAAAAID//////wMCAAAAAAAAAAAAAAAcAAAAwAcAAAAAAOA/AAAAAAAAAAAAAAAAAAAAAAA84v////8fAAAAAAAAAAAAAMAfAAAAgAMAAAAAAPA/AAAAAAAAAAAAAAAAAAAAAAAAAP7///8fAAAAAAAAAAAAAMAHAAAYgAEAAAAAAPA/AAAAAAAAAAAAAAAAAAAAAAAAAPD///8fAAAAAAAAAAAAAAAAAAAQAAAAAAAAAPg/AAAAAAAAAAAAAAAAAAAAAAAAAMD///9/HwDgAwAAAEAA+AAA4AAAQAAAAAAAAPgfAAAAAAAAAAAAAAAAAAAAAAAAAADo///vPzzQswA8AMA7/gAAAAAAIAAAAAAAAPwfAAAAAAAAAAAAAAAAAAAAAAAAAAAA4PHPPz6W/wH/AXCfPQAAAAAAAAAAAAAAAIQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAPHj5//pn/9/EMAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwBL5//uv//x8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABJ///8D//wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMz/AACAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAbAAAAAAAA4AEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAA+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8BAADA/wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8DAADgfwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8fAADgfwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOAfAADgPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA/AADwHwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/AADgDwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+AAD8AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'};
@@ -410,32 +691,38 @@ const flipText=text=>`<span class="ke-flip"><span class="ke-flip-txt">${text}</s
 const chevron='<svg class="ke-chevron" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1.5 6 6.5l5-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 // Kudanil Explorer side view (designer's Boat 7), bow to the right.
 const boatMarkup=`<svg class="ke-boat-hull" viewBox="0 0 445.06 201.96" fill="currentColor" aria-hidden="true"><path d="M220.27,201.89q-93.54,0-187.08.07c-3.2,0-5.79-.68-8-3.4a37.46,37.46,0,0,0-4.1-3.54,2.45,2.45,0,0,0-1.88-.46c-5.74,0-11.47,0-17.2.07-1.55,0-2-.55-2-2.29.11-2.29.1-4.59,0-6.88,0-1.4.44-1.76,1.55-1.73,2.64.06,5.29-.06,7.94.05,1.27.06,1.61-.47,1.56-1.84h0c-.12-.84,1.07-6.94,3.79-19.17,48.51-1,87.21-1.07,114.27-.93,13.11.07,41.4.12,98,.23,14.83,0,25.3,0,39.82-.34,17.28-.47,39.29-1.47,54-2.14l8-.37c6.43-.31,10.12-.51,29.34-1.41,12.28-.58,24.57-1.12,36.85-1.7l35.69-1.73c1.6-.08,3.19-.08,4.79-.15,1.42-.06,1.5.58.83,1.82q-4.17,7.68-8.31,15.4c-4.89,9.17-9.81,18.33-14.61,27.58-1.07,2.06-2.18,2.94-4.39,2.93Q314.72,201.84,220.27,201.89Z"/><path d="M367.6,104.45c1-.19,1.19.18.88,1.26-1.21,4.25-2.34,8.52-3.57,12.75a3,3,0,0,0,.08,2.33c.81,1.67,1.56,3.37,2.32,5.06,1.11,2.46.92,2.86-1.43,2.87q-14.55,0-29.11.05l-261.68,0c-1.93,0-3.86,0-5.79,0-1.21,0-1.56-.48-1.21-1.86.87-3.44,2.34-6.65,2.94-10.21.18-1,1.14-1,1.93-1h25.8q64.59,0,129.19,0c2.43,0,4.29,1.85,6.35,3a9.43,9.43,0,0,0,4.58,1.19c17.48,0,35-.41,52.43-.06,2.14,0,2.13,0,2.13-2.48,0-2.93,0-5.86,0-8.79,0-1.12-.24-1.57-1.29-1.56q-19,0-38,0c-1.08,0-1.3.51-1.28,1.6,0,2.16,0,4.33,0,6.49,0,1-.28,1.47-1.24,1.46-4.68,0-9.37,0-14.06,0a3.18,3.18,0,0,1-1.82-.78c-3.89-2.64-7.78-5.28-11.66-8a4.7,4.7,0,0,0-2.81-.85q-69.56,0-139.11,0c-2.39,0-2.39,0-2.37-2.67v-.57c0-4.69,0-4.67,4.09-5.11,8.88-1,17.75-2,26.63-3q24.67-2.75,49.34-5.53c1.55-.18,2.07.27,2,2.11-.13,4-.06,4,3.53,4q55.58,0,111.15,0a3.45,3.45,0,0,0,3.19-1.77c.8-1.21,1.8-2.25,2.65-3.41s1.85-.54,2.79-.58c3-.13,2.65.52,2.65-3,0-14.27,0-28.54.06-42.8,0-1.61-.4-2.06-1.76-2-3.42.1-6.84,0-10.26.06-1.33,0-1.88-.54-1.83-2.14.11-3.35-.77-4.15,3.42-3.91,1.76.1,2.11-.63,2.06-2.49q-.18-7.64-.06-15.28c0-1.65-.44-2.18-1.76-1.93a3.74,3.74,0,0,1-.67,0c-3,0-2.94,0-3-3.49,0-1.58.65-1.94,1.79-2.05s2.74.67,3.41-.47c.55-.92.17-2.58.18-3.92,0-1.9.06-3.8,0-5.7,0-1.1.37-1.38,1.28-1.4,2.66-.06,2.85.07,2.85,3.1,0,10.57,0,21.14,0,31.71,0,1.51.32,2,1.65,1.93a49.71,49.71,0,0,1,5.46-.06c1.19,0,1-.87,1-1.66s.35-1.9-1-1.84c-1.1.06-2.21,0-3.31,0-.78,0-1.33-.28-1.32-1.26,0-2.47-.3-5,.26-7.41,1.14-4.89,4.29-7.75,8.75-7.82,3.92-.06,7.51,3.49,8.5,8,.53,2.4.23,4.8.34,7.2,0,1-.53,1.29-1.3,1.29-1.6,0-3.2.12-4.79,0-1.27-.1-1.3.68-1.29,1.74s-.09,1.87,1.22,1.82c2.43-.1,4.85,0,7.28,0,1.28,0,1.76.48,1.74,2-.07,4.79.12,4.06-3.57,4.11-1.6,0-3.2,0-4.8,0-.72,0-1.15.15-1.07,1.16.25,3.43.46,6.85.67,10.28.08,1.34.92,1,1.58,1,7.28,0,14.56,0,21.84,0,4.15,0,3.49-.67,3.62,4.13,0,1.44-.38,1.88-1.61,1.86-4.19-.07-8.38,0-12.57,0-3.64,0-7.28,0-10.92,0-.18,0-.83-.22-1.19.11a1.2,1.2,0,0,0-.24,1L300,89a1.58,1.58,0,0,0,.41,1.26,1.53,1.53,0,0,0,1.12.27c1.16-.11,24.11-.1,56.24,0,2.61,1.57,9.39,5.78,11.13,8.46.27.4.94,1.44.58,2-.18.28-.71.34-1.69.34q-20.76,0-41.52,0-12.17,0-24.32,0c-1,0-1.8,0-1.78,1.63s.9,1.44,1.77,1.44h62.69c.87,0,1.75.08,2.63.12l.17.31Zm-34.21,15.16h0c1.65,0,3.3,0,5,0a1.23,1.23,0,0,0,1.46-1.1c.65-2.84,1.34-5.67,2-8.51.22-1-.18-1.24-.95-1.23-3.3,0-6.61,0-9.92,0-.74,0-1.1.31-1.29,1.1-.69,2.88-1.38,5.75-2.13,8.61-.24.9,0,1.14.73,1.13C330,119.59,331.68,119.61,333.39,119.61Zm-17,0h0c1.54,0,3.08-.07,4.62,0,1,.06,1.56-.24,1.82-1.53.52-2.65,1.14-5.29,1.88-7.88.4-1.39-.1-1.48-1-1.46-3.19,0-6.38,0-9.57,0-.78,0-1.17.27-1.37,1.19-.61,2.77-1.26,5.53-2,8.26-.33,1.23.11,1.41,1,1.38C313.29,119.56,314.83,119.59,316.37,119.59Zm34.14,0h0c1.66,0,3.31,0,5,0,.89,0,1.27-.37,1.48-1.33.59-2.71,1.2-5.42,1.91-8.09.32-1.21,0-1.43-1-1.42-3.2,0-6.39,0-9.59,0a1.25,1.25,0,0,0-1.41,1.17c-.65,2.76-1.31,5.51-2,8.25-.3,1.16.07,1.46,1,1.42C347.43,119.56,349,119.6,350.51,119.6Z"/><path d="M258.31,154.23H82.47c-1.76,0-3.53-.09-5.29,0-1.24.06-1.63-.46-1.61-1.88.06-6.17.08-12.35,0-18.53,0-1.56.36-2,1.76-2q46.56.07,93.13,0,87.17,0,174.34-.05c1.6,0,2.13.48,2,2.34-.13,2.34.11,4.72,0,7.06-.1,1.67.52,1.87,1.7,1.81,5.9-.3,11.79-.54,17.69-.79l69.41-3c2.64-.11,5.29-.25,7.93-.37.49,0,1.05-.15,1.36.42s-.05,1.2-.34,1.74c-1.18,2.21-2.38,4.41-3.53,6.65-.5,1-1.28.81-2,.84-23,1-46.06,2-69.1,2.87-27.05,1.08-54.1,2.49-81.17,2.86-10.14.13-20.29,0-30.43,0Zm-104.87-5.6c10.15,0,20.29,0,30.43,0,1.31,0,1.87-.31,1.8-2-.11-2.67-.11-5.35,0-8,.06-1.5-.44-1.82-1.61-1.8-5.13.05-10.25,0-15.38,0-15.21,0-30.43,0-45.64,0-1.6,0-1.94.62-1.88,2.27.1,2.54.12,5.09,0,7.63-.07,1.57.4,1.91,1.68,1.9C133.05,148.61,143.25,148.63,153.44,148.63Zm113.68,0v-.06c5.84,0,11.69,0,17.53,0,1,0,1.33-.35,1.31-1.52-.06-2.92,0-5.86,0-8.78,0-1.06-.25-1.46-1.2-1.45q-17.61,0-35.22,0c-1,0-1.23.4-1.21,1.45,0,2.8.11,5.61,0,8.4-.08,1.68.47,2,1.78,2C255.76,148.62,261.44,148.66,267.12,148.66Zm-54.58,0v0c2.7,0,5.4-.05,8.1,0,1.05,0,1.45-.27,1.42-1.57-.08-2.86-.08-5.73,0-8.59,0-1.31-.36-1.62-1.4-1.61-5.4,0-10.8,0-16.2,0-1,0-1.36.31-1.33,1.49.06,2.93.08,5.86,0,8.78,0,1.33.42,1.6,1.44,1.58C207.25,148.63,209.89,148.67,212.54,148.67Z"/><path d="M41.9,155.47c-8.34.06-16.68.11-25,.21-1.11,0-1.5-.4-1.19-2.11.36-2.06.57-4.18.81-6.29.18-1.54.66-2.2,1.83-2.15,5.37.21,10.74.31,16.11.39,1,0,1.39.4,1.36,2-.08,3.87,0,3.88,2.69,4l.53,0c3,.08,3,.08,3.35-4.29.07-1.06.38-1.44,1.08-1.42,8.91.23,17.82.44,26.72.68,1.07,0,1.28.66.73,2.09-.72,1.9-1.5,3.75-2.24,5.63-.44,1.12-1.16,1-1.85,1l-24.9.23Z"/><path d="M237.45,79.16c2.26-.08,4.52-.08,6.78,0,1.76,0,2.23.62,2.24,2.66,0,3.06,0,6.12,0,9.17,0,1.34-.3,2-1.58,1.94-5.57,0-11.14,0-16.71,0-1.17,0-1.55-.5-1.53-1.81.06-3.31.09-6.62,0-9.93,0-1.45.59-1.9,1.62-2.07a4.29,4.29,0,0,1,1-.05C230.62,79.19,235.36,79.22,237.45,79.16Z"/><path d="M376.44,138.4c-1.75.1-3.52.17-5.27.33-1.1.09-1.63-.27-1.61-1.67.06-3.24.06-6.49,0-9.73,0-1.16.4-1.61,1.37-1.61,3.74,0,7.49,0,11.23,0,1,0,1.4.51,1.39,1.61,0,3.12,0,6.24,0,9.36,0,1.16-.4,1.58-1.37,1.56-1.93,0-3.86,0-5.78,0Z"/><path d="M367.6,104.45l-.14.32-.17-.31A.27.27,0,0,1,367.6,104.45Z"/></svg>`;
-// One menu, two ways to browse: every charter, or month by month.
-const viewToggle=(calendar,results)=>`<div class="ke-availability-views" role="group" aria-label="How to see charters">
-            <button type="button" class="ke-availability-view" data-charter-view="month" aria-pressed="true" aria-controls="${calendar} ${results}">By month</button>
-            <button type="button" class="ke-availability-view" data-charter-view="all" aria-pressed="false" aria-controls="${results}">All charters</button>
-          </div>`;
+const FILTER_CHIPS=[...Object.entries(BOOKING_LABELS).map(([value,label])=>({group:'booking',value,label})),
+  ...LENGTH_BUCKETS.map(({id,label})=>({group:'length',value:id,label}))];
+// One quiet "Filters" button on every screen; the chips and the line that explains them open under it.
+const filterChips=id=>`<button type="button" class="ke-filters-toggle" data-filters-toggle aria-expanded="false" aria-controls="${id}">Filters<span class="ke-filters-count"></span></button>
+          <div class="ke-filters" id="${id}">${[['booking','Booking type'],['length','Length']].map(([group,label])=>`<div class="ke-chip-group" role="group" aria-label="${label}"><span class="ke-chip-label" aria-hidden="true">${label}</span>${FILTER_CHIPS.filter(chip=>chip.group===group).map(chip=>
+            `<button type="button" class="ke-chip" data-filter="${chip.group}" data-value="${chip.value}" aria-pressed="false">${escapeHTML(chip.label)}</button>`).join('')}</div>`).join('')}
+            <p class="ke-booking-help">${BOOKING_HELP}</p></div>`;
+// Amendment H: one line where the booking filter is. Cabins are sold on a hosted expedition (the enquiry form's word).
+const BOOKING_HELP='Private charter: the whole yacht for your party. Cabins: a cabin on a hosted expedition.';
 const backGlyph='<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M8 1.5 3.5 6 8 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const calendarGlyph='<svg class="ke-cal-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
 // Guests see two states only; dry dock days wear "On request" (owner 6 Nov: never say dry dock on the calendar).
-const legend='<div class="ke-legend"><span><i class="available"></i>Available</span><span><i class="booked"></i>Booked</span><span><i class="unavailable"></i>On request</span></div>';
-// Month header and month/year picker overlay over the day grid, wired by monthNav.
-const calendarFrame=(id,grid)=>`<div class="ke-calendar-top"><button type="button" class="ke-calendar-arrow" data-step="-1" aria-label="Previous month">‹</button>
-    <button type="button" class="ke-period" aria-expanded="false" aria-controls="${id}" aria-haspopup="dialog"><span class="ke-month" aria-live="polite"></span>${chevron}</button>
-    <button type="button" class="ke-calendar-arrow" data-step="1" aria-label="Next month">›</button></div>
-  <div class="ke-calendar-body">${grid}
-    <div class="ke-picker" id="${id}" role="dialog" aria-label="Choose month and year" inert>
-      <div class="ke-picker-year"><button type="button" class="ke-calendar-arrow" data-year="-1" aria-label="Previous year">‹</button>
-        <label class="ke-picker-year-control"><span class="ke-sr">Choose year</span><select class="ke-picker-year-label" aria-label="Choose year"></select>${chevron}</label>
-        <button type="button" class="ke-calendar-arrow" data-year="1" aria-label="Next year">›</button></div>
-      <div class="ke-picker-months"></div>
-    </div></div>${legend}`;
+// Lead with what is available (owner, 2 Dec 2026): the key names green only; other days are plain and say why on hover or tap.
+const legend='<div class="ke-legend"><span><i class="available"></i>Available</span></div>';
+// The month calendar (2 Dec 2026, owner: bring the calendar back; pattern ported from Airbnb's listing calendar): month left,
+// arrows right, the grid, then a two-colour key under it.
+const calendarFrame=(id,grid)=>`<div class="ke-calendar-top"><h3 class="ke-month" aria-live="polite"></h3>
+    <button type="button" class="ke-calendar-arrow" data-step="-1" aria-label="Previous month"><svg viewBox="0 0 8 12" aria-hidden="true"><path d="M6.5 1 1.5 6l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <button type="button" class="ke-calendar-arrow" data-step="1" aria-label="Next month"><svg viewBox="0 0 8 12" aria-hidden="true"><path d="M1.5 1l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <button type="button" class="ke-cal-toggle" aria-expanded="false" aria-controls="${id}">${calendarGlyph}<span>Calendar</span></button></div>
+  <div class="ke-calendar-body" id="${id}">${grid}${legend}</div>`;
 // The live kudanil.com/bespoke-expeditions artwork (traced to 3840x1400 SVGs: land, plus one bronze overlay per region in the same
 // frame) placed in the 1920x1080 map units that pins, ports and the sea mask use.
 const LAND_ART={x:52,y:216,width:1820.16,height:663.6};
-const LAND_BOUNDS=[{x:LAND_ART.x,y:LAND_ART.y},{x:LAND_ART.x+LAND_ART.width,y:LAND_ART.y+LAND_ART.height}];
-const REGION_ART=['mentawai-islands','komodo-beyond','banda-spice-island','forgotten-islands','raja-ampat-papua'];
+// The pan bounds end where the traced land ends: the source art faded out over Papua and the trace stops at x 3764 of 3840,
+// so its last 2% is empty linen. Bounding there keeps that straight cut at the pane edge, never inside it (owner 2 Dec: no fade).
+const LAND_BOUNDS=[{x:LAND_ART.x,y:LAND_ART.y},{x:LAND_ART.x+LAND_ART.width*3764.2/3840,y:LAND_ART.y+LAND_ART.height}];
+const REGION_ART=['mentawai-islands','komodo-beyond','banda-spice-island','raja-ampat-papua'];
 const MONTHS_SHORT=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const shiftKey=(key,{days=0,months=0})=>{const d=new Date(`${key}T00:00:00Z`);d.setUTCMonth(d.getUTCMonth()+months);d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);};
+// "1 available trip", "3 trips": the guest's words (owner, 2 Dec 2026: never "sailings", "open", "crossings").
+const tripCount=(n,kind='')=>`${n} ${kind}${n===1?'trip':'trips'}`;
 const MONTHS_LONG=['January','February','March','April','May','June','July','August','September','October','November','December'];
 
 /** One mount point and a destroy hook allow this to live inside a Webflow/Barba page.
@@ -449,7 +736,7 @@ async function mountCharterMap(root,options={}) {
   const titleId=`${pickerId}-title`;
   const regionMenuId=`ke-regions-${Math.random().toString(36).slice(2)}`;
   const on=(el,name,fn,extra={})=>el.addEventListener(name,fn,{...extra,signal:abort.signal});
-  const regions=(options.regions||REGIONS).map(p=>({...p,members:[...p.members]})), trips=options.trips||TRIPS;
+  const regions=(options.regions||REGIONS).map(p=>({...p,members:[...p.members]}));let trips=options.trips||TRIPS;
   // Only destinations that belong to a region are drawn, in region order (west to east).
   // CMS data may omit a destination the map defines (Mentawai); CMS values win where both exist.
   const provided=Object.fromEntries((options.locations||LOCATIONS).map(p=>[p.id,p]));
@@ -457,59 +744,96 @@ async function mountCharterMap(root,options={}) {
   const locations=[...new Set(regions.flatMap(r=>r.members))].map(id=>provided[id]||defaults[id]).filter(Boolean).map(p=>({...p}));
   regions.forEach(r=>{r.members=r.members.filter(id=>locations.some(l=>l.id===id));});
   const regionOf=id=>regions.find(region=>region.members.includes(id));
-  const lookup=Object.fromEntries([...locations,...regions].map(p=>[p.id,p]));
+  // Embark/disembark ports without a destination pin get their own pin with an airport mark (amendment G).
+  const portPins=(options.portPins||PORT_PINS).filter(p=>!locations.some(l=>l.id===p.id)).map(p=>({...p}));
+  // A port pin (Padang, Ambon) lists the sailings that start or end there, like a destination lists the ones that call there.
+  trips=trips.map(t=>{const ends=Object.values(routePorts(t.route)).map(n=>portPins.find(p=>p.name.toLowerCase()===String(n).toLowerCase())?.id).filter(id=>id&&!t.locations.includes(id));
+    return ends.length?{...t,locations:[...t.locations,...ends]}:t;});
+  const lookup=Object.fromEntries([...locations,...portPins,...regions].map(p=>[p.id,p]));
+  // Port name in a route ("Labuan Bajo") -> its pin id ("labuan-bajo"), and the pin's airport.
+  const pinOfPort=name=>lookup[String(name).toLowerCase().replace(/\s+/g,'-')]?.id||null;
+  const airportOf=id=>{const a=PORT_AIRPORTS[lookup[id]?.name.toLowerCase()];return a?`${a.name} (${a.code})`:null;};
+  // A region view draws its own ports only (2 Dec 2026, subtract): neighbours' ports sat on the screen edge or on top of
+  // other pins (Sorong and Kaimana in Banda). The sailing cards still name every embark and disembark port.
+  const regionPorts=Object.fromEntries(regions.map(r=>[r.id,portPins.filter(p=>p.region===r.id).map(p=>p.id)]));
+  // All dates: counted from every bookable sailing. A month chosen on the strip (amendment I): what is open in that month,
+  // always in words. Both narrowed by the visitor's filters, like the list (amendment C).
+  function regionState(region) {
+    if(charterView!=='month')return {open:true,label:regionSummary(trips,[region],dateKey(),filters)[region.id].label};
+    return monthState(region.members);
+  }
+  function monthState(ids) {
+    const s=periodSummary(trips,{ids,month:rangeMonth,...filters},dateKey(),dayInfo),m=MONTHS_LONG[rangeMonth.month];
+    return {open:s.sailings+s.openWindows>0,label:s.sailings?`${tripCount(s.sailings,'available ')} in ${m}`:s.openWindows?`Available for private charter in ${m}`:`No available trips in ${m}`};
+  }
+  const regionWords=region=>regionState(region).label;
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const calibrate=new URLSearchParams(location.search).has('calibrate');
-  let view='world',activeRegion=null,activeLocation=null,camera={x:0,y:0,scale:1},flight=null,frame=0;
-  let drift={x:0,y:0},pointer={x:0,y:0},disposed=false,charterView='month',pickedDay=null;
-  let regionRestScale=1,hovered=null;
+  let view='world',activeRegion=null,camera={x:0,y:0,scale:1},flight=null,frame=0;
+  // The page opens on every date (amendment I); a month comes from the strip or "By month".
+  let disposed=false,charterView='month',pickedDay=null,calendarOpen=true;
+  let hovered=null,lit=[];
+  // The calendar band on screen: [first, last] day keys, or [null].
+  let selection=[null];
+  // Free map: cached zoom limits (cleared when the layout changes), a fling in progress, and whether the visitor moved the map.
+  let lim=null,fling=null,free=false;
   const canHover=matchMedia('(hover: hover)'),contactUrl=options.contactUrl||'https://www.kudanil.com/contact';
   // Quick dates the visitor picked (inclusive keys; none by default) and the month "By month" shows. Enquiries quote picked dates only.
-  // browsed: the visitor changed the month themselves; until then the boat shows where it is today.
-  let range={from:null,to:null},rangeMonth=null,browsed=false;
+  let range={from:null,to:null},rangeMonth=monthRange(trips,null).min;
+  // List filters and the booked toggle belong to the visitor, not the place: they survive region changes like the month.
+  let filters={booking:null,length:null},showBooked=false;
   // Boat marker: where the yacht is today, or on the chosen departure date. `shown` glides toward `target`.
-  const voyages=options.voyages||VOYAGES;
+  const voyages=options.voyages||VOYAGES,movements=options.movements||MOVEMENTS;
   // Day colours know every voyage (one boat) and the dry dock periods.
-  const drydocks=options.drydocks||DRYDOCKS,dayInfo={busy:voyages,drydocks};
+  // `movements` and `ports` tell where the boat is during free dates: only that region sells them (owner, 2 Dec 2026).
+  const drydocks=options.drydocks||DRYDOCKS,dayInfo={busy:[...voyages,...passingVoyages(movements)],drydocks,regions,movements,ports:options.ports||PORTS},calInfo=()=>({...dayInfo,filters});
+  const isPhone=()=>stage.clientWidth<=767;
   const places={...Object.fromEntries(LOCATIONS.map(p=>[p.name.toLowerCase(),p])),...(options.ports||PORTS),
     ...Object.fromEntries((options.locations||[]).map(p=>[p.name.toLowerCase(),p]))};
   const seaway=seaRouter(options.sea||SEA);
-  let boatShown=null,boatWidth=50,boatPlan=null;
+  let boatLine='',boatShown=null,boatWidth=50,boatPlan=null;
   const markers=[];
   root.dataset.view=view;
   root.innerHTML=`
-    <nav class="ke-nav" aria-label="Map regions" hidden>
-      <button type="button" class="ke-btn" data-action="world"><span aria-hidden="true">←</span><span>All regions</span></button>
+    <nav class="ke-nav" aria-label="Map">
+      <button type="button" class="ke-crumb" data-action="world">${backGlyph}<span>Indonesia</span></button>
+      <span class="ke-crumb-sep" aria-hidden="true">›</span>
       <div class="ke-region-menu">
-        <button type="button" class="ke-btn ke-region-toggle" aria-expanded="false" aria-controls="${regionMenuId}"><span class="ke-region-current"></span>${chevron}</button>
+        <button type="button" class="ke-crumb ke-region-toggle" aria-expanded="false" aria-controls="${regionMenuId}"><span class="ke-region-current">Choose a region</span>${chevron}</button>
         <div class="ke-region-options" id="${regionMenuId}" role="group" aria-label="Choose a region" inert>${regions.map((region,index)=>
           `<button type="button" class="ke-region-option" data-region-option="${escapeHTML(region.id)}"><span class="ke-region-num" aria-hidden="true">${index+1}</span>${escapeHTML(region.name)}</button>`).join('')}</div>
       </div>
     </nav>
     <div class="ke-stage">
       <svg class="ke-map" role="img" aria-label="Illustrated map of Indonesia"><g class="ke-geometry"></g></svg>
+      <div class="ke-geo" aria-hidden="true">${(options.geoLabels||GEO_LABELS).map(g=>`<span class="ke-geo-label">${escapeHTML(g.name)}</span>`).join('')}</div>
       <div class="ke-markers" aria-label="Destinations"></div>
+      <div class="ke-island-note" role="status" hidden></div>
       <div class="ke-boat" role="img" hidden><span class="ke-boat-face"><span class="ke-boat-wake" aria-hidden="true"><i></i><i></i><i></i></span>${boatMarkup}</span></div>
-      <div class="ke-intro"><h1>A voyage,<br>entirely yours.</h1><p>Explore our sailing regions.<br>Find the next chapter of your journey.</p></div>
+      <div class="ke-intro"><h1>A voyage, entirely yours.</h1></div>
+      <div class="ke-zoom" role="group" aria-label="Map zoom">
+        <button type="button" class="ke-zoom-btn" data-zoom="2" aria-label="Zoom in"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v10M2 7h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+        <button type="button" class="ke-zoom-btn" data-zoom=".5" aria-label="Zoom out"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+        <button type="button" class="ke-zoom-btn ke-recentre" data-recentre aria-label="Show the whole view again" hidden><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M1.5 5V1.5H5M9 1.5h3.5V5M12.5 9v3.5H9M5 12.5H1.5V9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
     </div>
-    <div class="ke-region-list" aria-label="Sailing regions">${regions.map((region,index)=>
-      `<button type="button" class="ke-btn" data-region="${escapeHTML(region.id)}"><span class="ke-region-num" aria-hidden="true">${index+1}</span>${flipText(escapeHTML(region.name))}</button>`).join('')}</div>
-    <div class="ke-destination-nav" hidden aria-label="Switch destination"><button type="button" data-destination="prev" aria-label="Previous destination"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M8 1.5 3.5 6 8 10.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button type="button" data-destination="next" aria-label="Next destination"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 1.5 8.5 6 4 10.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
     <aside class="ke-schedule" aria-labelledby="${titleId}">
-      <button type="button" class="ke-schedule-bar" aria-expanded="false"><span class="ke-schedule-bar-title"></span><span class="ke-schedule-bar-count"></span>${chevron}</button>
+      <div class="ke-sheet-head"><button type="button" class="ke-schedule-bar" aria-expanded="false"><span class="ke-schedule-bar-title"></span><span class="ke-schedule-bar-count"></span>${chevron}</button>
+        <a class="ke-expedition ke-expedition-peek" target="_blank" rel="noopener" hidden></a>
+        <button type="button" class="ke-peek-next" aria-label="Show the schedule" hidden></button></div>
       <div class="ke-schedule-scroll">
         <div class="ke-schedule-head">
-          <h2 id="${titleId}">Schedule</h2>
+          <button type="button" class="ke-place-back" data-place-back hidden></button>
+          <h2 id="${titleId}">Indonesia</h2>
           <button type="button" class="ke-collapse" data-collapse aria-label="Hide schedule" aria-expanded="true"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 1.5 8.5 6 4 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-          <p class="ke-menu-line"></p>
         </div>
-        <div class="ke-availability-controls">${viewToggle(`${pickerId}-cal`,`${pickerId}-results`)}</div>
-        <section class="ke-range" id="${pickerId}-cal" aria-label="Charters by month" hidden>${calendarFrame(`${pickerId}-picker`,'<div class="ke-range-grid"></div>')}
-          <button type="button" class="ke-find-dates" data-find-month>Show next availability</button></section>
-        <section class="ke-schedule-results" id="${pickerId}-results" aria-label="Charters"><div class="ke-schedule-list"></div></section>
+        <p class="ke-menu-line"></p>
+        <div class="ke-availability-controls"><div class="ke-when" role="group" aria-label="When"><div class="ke-when-list"></div></div>${filterChips(`${pickerId}-filters`)}</div>
+        <section class="ke-range" id="${pickerId}-cal" aria-label="Trips by month" hidden>${calendarFrame(`${pickerId}-days`,'<div class="ke-range-grid"></div>')}</section>
+        <section class="ke-schedule-results" id="${pickerId}-results" aria-label="Trips"><div class="ke-schedule-list"></div></section>
       </div>
     </aside>
-    <button type="button" class="ke-expand" data-collapse hidden><span>See Available Dates</span><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4l4 4-4 4M8.5 4l4 4-4 4"/></svg></button>
+    <button type="button" class="ke-expand" data-collapse hidden><span>Show trips</span><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4l4 4-4 4M8.5 4l4 4-4 4"/></svg></button>
     <div class="ke-quick" hidden>
       <button type="button" class="ke-quick-trigger" aria-haspopup="dialog" aria-expanded="false"><span class="ke-quick-seg"><svg class="ke-quick-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg><span data-quick-show="from"></span></span><span class="ke-quick-seg"><span data-quick-show="to"></span></span></button>
       <div class="ke-quick-pop" role="dialog" aria-label="Choose dates" hidden>
@@ -529,7 +853,7 @@ async function mountCharterMap(root,options={}) {
   const $=selector=>root.querySelector(selector);
   const stage=$('.ke-stage'),geometry=$('.ke-geometry'),map=$('.ke-map'),menu=$('.ke-schedule');
   const regionToggle=$('.ke-region-toggle'),regionMenu=$('.ke-region-options'),regionOptions=[...root.querySelectorAll('[data-region-option]')];
-  const nav=$('.ke-nav'),intro=$('.ke-intro'),status=$('[role=status]'),destinationNav=$('.ke-destination-nav');
+  const nav=$('.ke-nav'),intro=$('.ke-intro'),status=$('.ke-sr[role=status]'),markersLayer=$('.ke-markers'),whenList=$('.ke-when-list'),calToggle=$('.ke-cal-toggle');
   const boat=$('.ke-boat');
 
   // The map fills the viewport; the site's fixed header floats over it. Its height keeps chrome and camera framing clear of it.
@@ -540,48 +864,82 @@ async function mountCharterMap(root,options={}) {
     return Math.max(0,Math.min(bottom,stage.clientHeight/3));
   }
   function syncHeaderInset() {root.style.setProperty('--ke-header',`${headerInset()}px`);}
-  function viewport(withMenu=false) {
+  // Stage-relative edge of a chrome block, or null while it takes no space (the top block is `display:contents` on desktop).
+  const edge=(el,which)=>{const r=el.getBoundingClientRect();return r.height?r[which]-stage.getBoundingClientRect().top:null;};
+  // The map area a region frames into: below the breadcrumb (phones: below the month strip), left of the desktop sidebar,
+  // above the desktop month strip and the phone sheet.
+  function viewport() {
     const width=stage.clientWidth,height=stage.clientHeight,top=headerInset();
-    // Phones: a destination frames itself above the open sheet.
-    if(withMenu&&width<=767) return {x:48,y:top+60,width:Math.max(80,width-96),height:Math.max(60,height-(root.dataset.schedule==='open'?menu.offsetHeight:scheduleBar())-top-76)};
-    // Desktop: the menu holds the right-hand column unless it is hidden.
-    if(withMenu) return {x:0,y:top,width:Math.max(120,width-side()),height:height-top};
-    if(width<=767) return {x:0,y:top+90,width,height:Math.max(120,height-top-180-scheduleBar())};
-    return {x:0,y:top+90,width:Math.max(120,width-side()),height:Math.max(120,height-top-180)};
+    if(width<=767){const y=top+64;return {x:0,y,width,height:Math.max(120,height-y-12-sheetVisible())};}
+    const y=top+90,bottom=height-24;
+    return {x:0,y,width:Math.max(120,width-side()),height:Math.max(120,bottom-y)};
   }
   // Desktop width the schedule sidebar takes from the map; zero once collapsed.
   const side=()=>stage.clientWidth>767&&root.dataset.sidebar!=='collapsed'?menu.offsetWidth:0;
-  // Phones keep the schedule as a bottom bar; its height is subtracted from the map pane.
-  const scheduleBar=()=>stage.clientWidth<=767?$('.ke-schedule-bar').offsetHeight:0;
+  // Phones: how much of the bottom sheet covers the map at its snap point (peek, half, full); the map frames above it.
+  const halfSheet=()=>Math.round(stage.clientHeight*.5);
+  function sheetVisible() {
+    if(stage.clientWidth>767)return 0;
+    const state=root.dataset.schedule;return state==='open'?menu.offsetHeight:state==='half'?halfSheet():$('.ke-sheet-head').offsetHeight;
+  }
+  // The overview: the smallest zoom (the art covers the map's width) at which every region name finds a free side, clear of the
+  // other names, pins, breadcrumb and zoom buttons and NAME_INSET inside the pane (owner image 10; 2 Dec: names piled up beside
+  // the 768 sidebar and ran off the phone). The art slides left within its bounds first (Sumatra's tip may crop), then zooms a step.
   function worldCamera() {
-    // Desktop fits all the land (north Sumatra to Papua) below the intro and left of the sidebar, so the intro never covers it;
-    // portrait screens fit the region pins.
-    const top=headerInset(),width=stage.clientWidth-side();
-    if(stage.clientWidth<=767)return fitCamera(regions.map(mapPoint),{x:16,y:top+170,width:stage.clientWidth-32,height:Math.max(150,stage.clientHeight-top-320-scheduleBar())},36);
-    const below=intro.hidden?top:intro.getBoundingClientRect().bottom-stage.getBoundingClientRect().top+16;
-    const area={x:24,y:below,width:Math.max(120,width-48),height:Math.max(160,stage.clientHeight-below-36)},cam=fitCamera(LAND_BOUNDS,area,0);
-    // Wide screens: the art ends at Papua, so spare width goes left (under the intro), never between Papua and the sidebar.
-    return {...cam,x:cam.x+width-((LAND_BOUNDS[1].x-40)*cam.scale+cam.x)}; // 40: faded margin inside the art
+    const p=pane(),art=LAND_BOUNDS,{min}=limits(),names=regionNames(),obstacles=controlBoxes();
+    const leftmost=s=>clampCamera({scale:s,x:p.x-art[0].x*s,y:0},p,{bounds:art,min:s,max:s});
+    if(names.length)for(let s=min,i=0;i<24;i++,s*=1.04){
+      const cam=leftmost(s),lo=p.x+p.width-art[1].x*s;
+      for(let k=0;k<=8;k++){const c={...cam,x:cam.x+(lo-cam.x)*k/8};if(placeNames(names.map(n=>({...n,...project(n.point,c)})),p,obstacles))return c;}
+    }
+    return leftmost(min);
+  }
+  // Each region name's box on every side of its pin, measured (fonts, month words and breakpoints change it), as offsets from the
+  // pin's point. Hidden region pins (zoomed in) are shown for the measurement only; nothing paints in between.
+  function regionNames() {
+    return markers.filter(m=>m.isRegion).map(m=>{
+      const {anchor,button}=m,label=button.querySelector('.ke-marker-label'),hidden=anchor.hidden,side=button.dataset.label;anchor.hidden=false;
+      const o=anchor.getBoundingClientRect(),rel=r=>({l:r.left-o.left,r:r.right-o.left,t:r.top-o.top,b:r.bottom-o.top});
+      const pin=rel(button.querySelector('.ke-pin').getBoundingClientRect());
+      const sides=['right','left','top','bottom'].map(s=>{button.dataset.label=s;return {side:s,...rel(label.getBoundingClientRect())};});
+      if(side)button.dataset.label=side;else delete button.dataset.label;anchor.hidden=hidden;
+      return {point:mapPoint(m.point),pin,sides};
+    });
+  }
+  // Stage-relative boxes no pin or name may sit on: the breadcrumb, the page title until the map is moved, the zoom buttons.
+  function controlBoxes() {
+    const s=stage.getBoundingClientRect();
+    return [...root.querySelectorAll('.ke-nav .ke-crumb,.ke:not([data-free]) .ke-intro,.ke-zoom-btn:not([hidden])')].map(el=>el.getBoundingClientRect())
+      .filter(r=>r.width>0&&r.height>0).map(r=>({l:r.left-s.left-4,r:r.right-s.left+4,t:r.top-s.top-4,b:r.bottom-s.top+4}));
   }
   function regionCamera(id) {
     const region=lookup[id],area=viewport();
-    const points=region.members.map(id=>mapPoint(lookup[id]));
-    const padding=stage.clientWidth<=767?68:116;
+    // A narrow map pane (phones, and tablets beside the sidebar) gets the tight framing; Banda's 12 pins need all of it, so the
+    // pinless frame points (Halmahera) join only on wider panes.
+    const narrow=area.width<600,padding=narrow?36:116,frame=narrow?[]:region.frame||[];
+    const points=[...region.members,...portPins.filter(p=>p.region===id).map(p=>p.id)].map(id=>mapPoint(lookup[id])).concat(frame.map(mapPoint));
     const fitted=fitCamera(points,area,padding,worldCamera().scale*12);
-    if(!region.cameraScale)return fitted;
+    if(!region.cameraScale)return clampCamera(centeredCamera(unproject(paneCenter(area),fitted),Math.max(fitted.scale,limits().min*DETAIL_ZOOM*1.05),area),pane(),limits());
     const center=unproject({x:area.x+area.width/2,y:area.y+area.height/2},fitted);
     // Phones keep regions a little tighter than the desktop framing so neighbouring pins and labels do not bunch up.
-    const scale=stage.clientWidth<=767&&region.members.length>1?Math.max(region.cameraScale,.85):region.cameraScale;
-    return centeredCamera(center,fitted.scale*scale,area);
+    // Phones frame every region at full fit: square pins need the room more than the sea around them does.
+    const scale=(narrow&&region.members.length>1)||frame.length?1:region.cameraScale;
+    // A region view always lands at destination zoom, so its pins show (declutter by zoom).
+    // The art keeps covering the pane: a region at the art's edge (Mentawai) sits off-centre rather than show empty linen.
+    return clampCamera(centeredCamera(center,Math.max(fitted.scale*scale,limits().min*DETAIL_ZOOM*1.05),area),pane(),limits());
   }
-  function locationCamera(sameRegion=true) {
-    // Between destinations of one region the camera never zooms out; a new region resets to that region's framing.
-    const minimum=regionRestScale*1.24;
-    return centeredCamera(mapPoint(lookup[activeLocation]),sameRegion?Math.max(minimum,camera.scale):minimum,viewport(true));
-  }
+  // Declutter by zoom (owner, 2 Dec 2026, like Google Maps): zoomed out the 4 region pins, zoomed in every destination and port;
+  // placeLabels then hides any pin that would sit on another one at that zoom.
+  let level='regions';
+  // A region view keeps to its own destinations and ports (2 Dec 2026, subtract: neighbours crowded its edges); zoomed in on the
+  // Indonesia view every destination shows.
+  const inView=m=>level==='regions'?m.isRegion:!m.isRegion&&(view==='world'||lookup[activeRegion].members.includes(m.point.id)||regionPorts[activeRegion].includes(m.point.id));
+  const geoLabels=[...root.querySelectorAll('.ke-geo-label')].map((el,i)=>({el,point:(options.geoLabels||GEO_LABELS)[i]}));
   function draw() {
-    const dx=view==='location'?0:drift.x,dy=view==='location'?0:drift.y;
-    const rendered={...camera,x:camera.x+dx,y:camera.y+dy};
+    // The page title steps back once the visitor moves the map, so names and the boat never sit on it (owner image 16).
+    if(root.hasAttribute('data-free')!==free)root.toggleAttribute('data-free',free);
+    const rendered=camera,next=detailLevel(camera.scale,limits().min);
+    if(next!==level&&markers.length){level=next;updateMarkers();}
     const transform=`matrix(${rendered.scale} 0 0 ${rendered.scale} ${rendered.x} ${rendered.y})`;
     geometry.setAttribute('transform',transform);
     markers.forEach(marker=>{
@@ -589,6 +947,8 @@ async function mountCharterMap(root,options={}) {
       marker.anchor.style.transform=`translate(${p.x}px,${p.y}px)`;
       marker.anchor.dataset.screenX=p.x.toFixed(3);marker.anchor.dataset.screenY=p.y.toFixed(3);
     });
+    geoLabels.forEach(g=>{const p=project(mapPoint(g.point),rendered);g.el.style.transform=`translate(${p.x}px,${p.y}px)`;});
+    if(noteFor)placeNote();
     // The boat's spot is planned once per view/date (planBoat); a frame only carries it with the map, so it never flickers.
     if(boatPlan){const pin=boatPlan.pin,p=pin?{x:+pin.anchor.dataset.screenX,y:+pin.anchor.dataset.screenY}:project(boatPlan.point,rendered);boat.style.transform=`translate(${p.x}px,${p.y}px)`;}
     root.dataset.cameraScale=String(camera.scale);
@@ -600,14 +960,14 @@ async function mountCharterMap(root,options={}) {
       `<g class="ke-glow" data-region="${escapeHTML(region.id)}" data-off><image href="${escapeHTML(new URL(`./assets/region-overlay-${region.id}.svg`,KE_ASSET_BASE).href)}" x="${x}" y="${y}" width="${width}" height="${height}"/></g>`).join(''));
   }
   function renderGlow() {
-    const glow=regionGlow(regions.map(region=>region.id),{view,activeRegion,hovered});
+    const glow=regionGlow(regions.map(region=>region.id),{view,activeRegion,hovered,lit});
     geometry.querySelectorAll('.ke-glow').forEach(group=>{const value=glow[group.dataset.region]||0;group.style.opacity=value;group.toggleAttribute('data-off',!value);});
   }
   function planBoat(cam=flight?flight.to:camera) {
     // Decided for the framing the camera is heading to and the pins that view shows, so it holds for a whole flight.
     if(!boatShown||boat.hidden){boatPlan=null;return;}
     boatWidth=boat.querySelector('.ke-boat-face').offsetWidth||boatWidth;
-    const w=boatWidth,shown=mk=>view==='world'?mk.isRegion:!mk.isRegion&&Boolean(lookup[activeRegion]?.members.includes(mk.point.id));
+    const w=boatWidth,shown=inView;
     // At a destination: moor beside its pin, or on the overview beside its region pin.
     let here=null,best=40;
     markers.forEach(mk=>{if(mk.isRegion)return;const d=Math.hypot((mk.point.x-boatShown.x)*19.2,(mk.point.y-boatShown.y)*10.8);if(d<best){best=d;here=mk;}});
@@ -632,46 +992,182 @@ async function mountCharterMap(root,options={}) {
     frame=0;
     if(disposed)return;
     if(flight){
-      const progress=Math.min(1,(now-flight.start)/flight.duration),eased=progress*progress*progress*(progress*(progress*6-15)+10);
+      const progress=Math.min(1,(now-flight.start)/flight.duration),eased=flight.ease?flight.ease(progress):progress*progress*progress*(progress*(progress*6-15)+10);
       camera=Object.fromEntries(['x','y','scale'].map(k=>[k,flight.from[k]+(flight.to[k]-flight.from[k])*eased]));
-      if(progress===1){flight=null;root.dataset.moving='false';if(view==='world')hideDestinationMarkers();}
+      if(progress===1){flight=null;root.dataset.moving='false';draw();rest();}
     }
-    drift.x+=(pointer.x-drift.x)*.08;drift.y+=(pointer.y-drift.y)*.08;
+    // A fling glides on with the finger's speed and slows like a scroll (.998 per ms); past the bounds it stops fast, then settles.
+    if(fling){const now=performance.now(),dt=Math.min(32,now-fling.last),area=pane(),raw=fling.raw,hard=clampCamera(raw,area,fling.lim);fling.last=now;
+      // Past the edge the glide meets the same rubber band as a drag and dies fast, then settles back on the edge.
+      const decay=(hard.x!==raw.x||hard.y!==raw.y?.85:.998)**dt;
+      fling.raw={...raw,x:raw.x+fling.v.x*dt,y:raw.y+fling.v.y*dt};fling.v={x:fling.v.x*decay,y:fling.v.y*decay};camera=elasticCamera(fling.raw,area,fling.lim);
+      if(Math.hypot(fling.v.x,fling.v.y)<.02){const lim=fling.lim;fling=null;settle(lim);}}
     draw();
-    if(flight||Math.abs(pointer.x-drift.x)+Math.abs(pointer.y-drift.y)>.03)schedule();
+    if(flight||fling)schedule();
   }
   function schedule(){if(!frame&&!disposed)frame=requestAnimationFrame(tick);}
-  function fly(to,duration=1500) {
-    flight=null;
-    if(reduced.matches){camera=to;planBoat();draw();placeLabels();root.dataset.moving='false';return;}
-    flight={from:{...camera},to,start:performance.now(),duration};root.dataset.moving='true';planBoat();
+  function fly(to,duration=1500,ease=null) {
+    flight=null;fling=null;
+    if(reduced.matches){camera=to;draw();root.dataset.moving='false';rest();return;}
+    flight={from:{...camera},to,start:performance.now(),duration,ease};root.dataset.moving='true';planBoat();
     schedule();
   }
+  // ---- Free map (owner, 2 Dec 2026: "draggable like Google Maps or Google Earth", pinch and double-tap zoom). While a finger is
+  // down the map is the finger (1:1, rubber band past the bounds); on release a fling glides on, then it settles inside its
+  // bounds. One camera drives every layer (art transform, pins, boat), drawn once per animation frame.
+  const easeOut=t=>1-(1-t)**3;
+  // The visible map: under the site header, left of the desktop sidebar, above the phone sheet.
+  function pane() {
+    const top=headerInset(),width=stage.clientWidth,height=stage.clientHeight;
+    return isPhone()?{x:0,y:top,width,height:Math.max(120,height-top-sheetVisible())}:{x:0,y:top,width:Math.max(120,width-side()),height:Math.max(120,height-top)};
+  }
+  // Smallest zoom: the art just covers the map's width (all Indonesia across it); largest: island level.
+  function limits() {
+    if(lim)return lim;const width=pane().width,min=width/(LAND_BOUNDS[1].x-LAND_BOUNDS[0].x);
+    // A narrow map pane (phones, a tablet beside the sidebar) wears the phone's region names: name only, wrapped.
+    root.toggleAttribute('data-narrow',width<600);
+    return lim={bounds:LAND_BOUNDS,min,max:min*MAX_ZOOM};
+  }
+  const homeCamera=()=>view==='region'?regionCamera(activeRegion):worldCamera();
+  // After any move ends: names, pins and boat are placed for the new framing, and the recentre button shows if the map moved.
+  function rest() {
+    // The recentre button first: pins and names then keep clear of it (2 Dec: a pin sat under it at 768).
+    const home=homeCamera(),area=pane(),a=unproject(paneCenter(area),camera),b=unproject(paneCenter(area),home);
+    $('[data-recentre]').hidden=Math.abs(Math.log(camera.scale/home.scale))<.05&&Math.hypot(a.x-b.x,a.y-b.y)*camera.scale<24;
+    placeLabels();planBoat();
+  }
+  // Back inside the bounds after a drag, pinch or fling: a short ease-out, no bounce (the rubber band already said "edge").
+  function settle(limitsAtStart=limits()) {
+    const to=clampCamera(camera,pane(),limitsAtStart);
+    if(Math.abs(to.x-camera.x)+Math.abs(to.y-camera.y)>.5||to.scale!==camera.scale)fly(to,380,easeOut);else rest();
+  }
+  function zoomBy(factor,at=paneCenter(pane())) {
+    const l=limits(),scale=Math.min(l.max,Math.max(l.min,(flight?flight.to:camera).scale*factor));free=true;
+    fly(clampCamera(zoomAt(camera,at,scale),pane(),l),320,easeOut);
+  }
+  const pointers=new Map();let gesture=null,lastTap=null,quietClick=0,wheelRest=0,lastPointer='mouse';
+  const localPoints=r=>[...pointers.values()].map(p=>({x:p.x-r.left,y:p.y-r.top}));
+  const middle=pts=>({x:(pts[0].x+pts[1].x)/2,y:(pts[0].y+pts[1].y)/2}),spread=pts=>Math.max(1,Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y));
+  // A new finger (or one lifting off a pinch) restarts the gesture from the map as it is now, so nothing jumps.
+  function beginGesture(mode) {
+    const r=stage.getBoundingClientRect(),pts=localPoints(r),l=limits();
+    gesture=pts.length>1?{mode:'pinch',r,lim:l,from:{...camera},mid:middle(pts),spread:spread(pts)}:{mode,r,lim:l,from:{...camera},start:pts[0],trail:[]};
+  }
+  on(stage,'pointerdown',event=>{
+    if(calibrate||event.button>0||event.target.closest('.ke-zoom'))return;
+    pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});lastPointer=event.pointerType;
+    // Grab a moving map and it stops under the finger (interruptible, from where it is on screen).
+    if(flight||fling){flight=null;fling=null;root.dataset.moving='false';}
+    beginGesture(pointers.size>1?'pinch':'press');
+  });
+  on(stage,'pointermove',event=>{
+    if(!gesture||!pointers.has(event.pointerId))return;
+    pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+    const pts=localPoints(gesture.r),g=gesture;
+    if(g.mode==='pinch'){if(pts.length<2)return;
+      // Pinch: zoom about the fingers' midpoint and follow it; a little give past the zoom limits, taken back on release.
+      const soft={...g.lim,min:g.lim.min*.85,max:g.lim.max*1.15},z=zoomAt(g.from,g.mid,Math.min(soft.max,Math.max(soft.min,g.from.scale*spread(pts)/g.spread))),m=middle(pts);
+      camera=elasticCamera({...z,x:z.x+m.x-g.mid.x,y:z.y+m.y-g.mid.y},pane(),soft);free=true;schedule();return;}
+    const p=pts[0];
+    // Hysteresis: a press becomes a drag after 8px, so a tap on a pin is still a tap.
+    if(g.mode==='press'){if(Math.hypot(p.x-g.start.x,p.y-g.start.y)<8)return;g.mode='pan';g.start=p;stage.setPointerCapture(event.pointerId);root.dataset.dragging='';}
+    g.raw={...g.from,x:g.from.x+p.x-g.start.x,y:g.from.y+p.y-g.start.y};camera=elasticCamera(g.raw,pane(),g.lim);free=true;
+    g.trail=[...g.trail,{t:event.timeStamp,...p}].filter(q=>event.timeStamp-q.t<100);schedule();
+  });
+  function endPointer(event) {
+    if(!pointers.delete(event.pointerId)||!gesture)return;
+    if(pointers.size){beginGesture('pan');return;}
+    const g=gesture;gesture=null;delete root.dataset.dragging;
+    if(g.mode==='press'){
+      // Double-tap zooms in (touch; a mouse uses dblclick). Never on a pin, which answers the first tap.
+      const now=event.timeStamp,at={x:event.clientX-g.r.left,y:event.clientY-g.r.top},pin=event.target.closest?.('.ke-marker');
+      if(event.pointerType==='touch'&&!pin&&lastTap&&now-lastTap.t<300&&Math.hypot(at.x-lastTap.x,at.y-lastTap.y)<30){lastTap=null;zoomBy(2,at);}
+      else lastTap={t:now,...at};
+      return;
+    }
+    quietClick=performance.now();
+    const t=g.trail,dt=t.length>1?Math.max(1,t.at(-1).t-t[0].t):0,v=dt?{x:(t.at(-1).x-t[0].x)/dt,y:(t.at(-1).y-t[0].y)/dt}:{x:0,y:0};
+    if(g.mode==='pan'&&!reduced.matches&&Math.hypot(v.x,v.y)>.12){fling={v,last:performance.now(),lim:g.lim,raw:g.raw};schedule();return;}
+    settle(g.lim);
+  }
+  on(stage,'pointerup',endPointer);on(stage,'pointercancel',endPointer);
+  // The tap that ends a drag is not a click on whatever pin sits under the finger.
+  on(root,'click',event=>{if(performance.now()-quietClick<120&&stage.contains(event.target)){event.preventDefault();event.stopPropagation();}},{capture:true});
+  // Mouse only: a touch double-tap is caught above (browsers also send dblclick for it, which would zoom twice).
+  on(stage,'dblclick',event=>{if(calibrate||lastPointer==='touch'||event.target.closest('.ke-marker,.ke-zoom'))return;const r=stage.getBoundingClientRect();zoomBy(2,{x:event.clientX-r.left,y:event.clientY-r.top});});
+  // Desktop: the wheel scrolls the page; ctrl/cmd + wheel (a trackpad pinch arrives as one) zooms the map at the pointer.
+  on(stage,'wheel',event=>{
+    if(!(event.ctrlKey||event.metaKey))return;event.preventDefault();flight=null;fling=null;
+    const r=stage.getBoundingClientRect(),l=limits(),scale=Math.min(l.max,Math.max(l.min,camera.scale*Math.exp(-event.deltaY*.0025)));
+    camera=clampCamera(zoomAt(camera,{x:event.clientX-r.left,y:event.clientY-r.top},scale),pane(),l);free=true;schedule();
+    clearTimeout(wheelRest);wheelRest=setTimeout(rest,160);
+  },{passive:false});
+  root.querySelectorAll('[data-zoom]').forEach(button=>on(button,'click',()=>zoomBy(Number(button.dataset.zoom))));
+  on($('[data-recentre]'),'click',()=>{free=false;fly(homeCamera(),700);});
   function reveal(element,delay=0) {
     if(reduced.matches)return;
     element.getAnimations().forEach(a=>a.cancel());
     element.animate([{opacity:0},{opacity:1}],{duration:800,delay,easing:'cubic-bezier(.22,1,.36,1)',fill:'backwards'});
   }
+  // Region pins move the map. Islands and ports answer a tap with a small note (amendment A) but never change the view;
+  // they look like captions (dot and plain name, no box, no press transform: labels are placed with `translate`).
   function addMarker(point,isRegion) {
     const anchor=document.createElement('div');anchor.className='ke-anchor';anchor.dataset.id=point.id;
-    const button=document.createElement('button');button.type='button';button.className='ke-marker'+(isRegion?' ke-region':'');
-    button.dataset.label=isRegion?'bottom':point.label||'bottom';button.setAttribute('aria-label',isRegion?`${point.name} region`:point.name);button.setAttribute('aria-pressed','false');
-    const pin=isRegion?pinMarkup.replace('</span>',`<span class="ke-pin-num">${regions.indexOf(point)+1}</span></span>`):pinMarkup;
-    button.innerHTML=pin+(isRegion
-      ? `<span class="ke-marker-label">${escapeHTML(point.name)}</span>`
-      : `<span class="ke-marker-label ke-btn">${flipText(escapeHTML(point.name))}</span>`);
-    anchor.append(button);$('.ke-markers').append(anchor);
-    on(button,'click',e=>{e.stopPropagation();isRegion?enterRegion(point.id):openLocation(point.id);});
+    const button=document.createElement('button');button.type='button';button.className=isRegion?'ke-marker ke-region':'ke-marker ke-island';
+    button.dataset.label=isRegion?'bottom':point.label||'bottom';
     if(isRegion){
+      button.type='button';button.setAttribute('aria-label',`${point.name} region, ${regionWords(point)}`);
+      button.innerHTML=pinMarkup+
+        `<span class="ke-marker-label"><span class="ke-region-name">${escapeHTML(point.name)}</span><span class="ke-region-words">${regionWords(point)}</span></span>`;
+      on(button,'click',()=>enterRegion(point.id));
       const glow=value=>{hovered=value;renderGlow();},leave=()=>{if(hovered===point.id)glow(null);};
       on(button,'pointerenter',()=>{if(canHover.matches)glow(point.id);});on(button,'pointerleave',leave);
       on(button,'focus',()=>{if(button.matches(':focus-visible'))glow(point.id);});on(button,'blur',leave);
+    }else{
+      const airport=airportOf(point.id);if(airport)button.dataset.port='';
+      button.setAttribute('aria-label',`${point.name}${airport?`, airport ${airport}`:''}`);button.setAttribute('aria-expanded','false');
+      // The site's square pin on every destination (owner, 2 Dec: dots read as messy and not clickable), name beside it, no box.
+      button.innerHTML=pinMarkup+`<span class="ke-marker-label" aria-hidden="true">${escapeHTML(point.name)}</span>`;
     }
-    const marker={point,isRegion,anchor,button};markers.push(marker);return marker;
+    anchor.append(button);markersLayer.append(anchor);
+    const marker={point,isRegion,anchor,button};markers.push(marker);
+    if(!isRegion)on(button,'click',()=>noteFor===marker?closeNote():openNote(marker));
+    return marker;
+  }
+  // The island note: name, airport and/or how many open sailings call there; the cards that visit it light up.
+  const noteEl=$('.ke-island-note');let noteFor=null;
+  const cardsVisiting=id=>root.querySelectorAll('.ke-schedule-list [data-visits]').forEach(card=>card.classList.toggle('is-visiting',Boolean(id)&&card.dataset.visits.split(' ').includes(id)));
+  // A destination tap opens the schedule on that destination (owner, 2 Dec 2026: the pins look clickable, so a tap must open
+  // the panel, as on staging v1.3.5). The panel's "‹ region" button, a second tap, Esc or another region go back to the region.
+  function openNote(marker) {
+    closeNote(false);noteFor=marker;marker.button.setAttribute('aria-expanded','true');highlightVisits([marker.point.id]);
+    pickedDay=null;$('.ke-schedule-scroll').scrollTop=0;
+    if(isPhone()){snapSheet(root.dataset.schedule==='open'?'open':'half');
+      // The tapped pin stays in sight above the sheet.
+      const area=pane(),y=+marker.anchor.dataset.screenY;if(y>area.y+area.height-40)fly(centeredCamera(mapPoint(marker.point),camera.scale,area),450,easeOut);}
+    else if(root.dataset.sidebar==='collapsed')setSidebar(true,false);
+    refreshMenu();status.textContent=`Showing trips at ${marker.point.name}`;
+  }
+  function closeNote(render=true) {
+    if(!noteFor)return;noteFor.button.setAttribute('aria-expanded','false');noteFor=null;highlightVisits(null);if(render)refreshMenu();
+  }
+  // Above the dot, below it when that would leave the map, and slid inside the screen edges.
+  function placeNote() {
+    return; // shortcut: the island note is gone (2 Dec 2026); remove this function with the note markup in the next clean-up.
+    const x=+noteFor.anchor.dataset.screenX,y=+noteFor.anchor.dataset.screenY,s=stage.getBoundingClientRect();
+    noteEl.style.setProperty('--nx','0px');noteEl.dataset.side='above';noteEl.style.transform=`translate(${x}px,${y}px)`;
+    let r=noteEl.getBoundingClientRect();
+    if(r.top<s.top+headerInset()+(isPhone()?70:90)){noteEl.dataset.side='below';r=noteEl.getBoundingClientRect();}
+    noteEl.style.setProperty('--nx',`${Math.max(0,s.left+8-r.left)-Math.max(0,r.right-(s.right-side()-8))}px`);
+  }
+  // A sailing card under the pointer (or tapped) lights up the islands it visits, and on the overview its regions.
+  function highlightVisits(ids) {
+    markersLayer.toggleAttribute('data-highlighting',Boolean(ids));
+    markers.forEach(m=>m.anchor.toggleAttribute('data-visit',Boolean(ids)&&(m.isRegion?m.point.members.some(id=>ids.includes(id)):ids.includes(m.point.id))));
   }
   function updateMarkers() {
     markers.forEach(m=>{
-      const visible=view==='world'?m.isRegion:!m.isRegion&&lookup[activeRegion].members.includes(m.point.id);
+      const visible=inView(m);
       const appeared=visible&&m.anchor.hidden;
       const wasVisible=!m.anchor.hidden;
       m.exitTimer&&clearTimeout(m.exitTimer);m.exitTimer=null;
@@ -685,8 +1181,6 @@ async function mountCharterMap(root,options={}) {
         m.exitTimer=setTimeout(()=>{m.anchor.hidden=true;m.anchor.style.opacity='';},540);
       }else if(visible){m.anchor.classList.remove('is-exiting');m.anchor.style.opacity='';}
       else {m.anchor.classList.remove('is-exiting');m.anchor.hidden=true;m.anchor.style.opacity='';}
-      m.button.setAttribute('aria-pressed',String(activeLocation===m.point.id));
-      m.anchor.classList.toggle('is-related',Boolean(activeLocation&&activeLocation!==m.point.id&&tripsAt(trips,activeLocation).some(t=>t.locations.includes(m.point.id))));
       if(appeared)reveal(m.anchor,100+markers.filter(n=>n.isRegion===m.isRegion).indexOf(m)*35);
     });
     placeLabels();planBoat();
@@ -697,240 +1191,386 @@ async function mountCharterMap(root,options={}) {
   function placeLabels() {
     // Labels take their preferred side unless it collides with another label, a pin or the controls.
     // The boat never moves a label (it docks instead), so names stay put while dates change.
-    const visible=markers.filter(m=>!m.anchor.hidden&&!m.anchor.classList.contains('is-exiting')),occupied=[];
-    const stageRect=stage.getBoundingClientRect(),area=view==='world'?{x:0,y:headerInset(),width:stage.clientWidth-side(),height:stage.clientHeight-headerInset()}:viewport(view==='location');
+    const shownPins=markers.filter(m=>!m.anchor.hidden&&!m.anchor.classList.contains('is-exiting')),occupied=[];
+    const stageRect=stage.getBoundingClientRect(),area=pane();
+    // A pin that would sit on a pin already placed waits for a closer zoom. The open region's destinations go first, then its
+    // ports, then the rest; region pins never clash (four of them, far apart).
+    const rank=m=>m.isRegion||lookup[activeRegion]?.members.includes(m.point.id)?0:regionPorts[activeRegion]?.includes(m.point.id)?1:2;
+    const size=(shownPins.find(m=>!m.isRegion)?.button.offsetWidth||28)+2,placed=[];
+    // Pins also keep clear of the breadcrumb and the map buttons.
+    const chrome=[...root.querySelectorAll('.ke-nav .ke-crumb,.ke-zoom-btn:not([hidden])')].map(el=>el.getBoundingClientRect()).filter(r=>r.width)
+      .map(r=>({left:r.left-stageRect.left-size/2,right:r.right-stageRect.left+size/2,top:r.top-stageRect.top-size/2,bottom:r.bottom-stageRect.top+size/2}));
+    const visible=shownPins.sort((a,b)=>rank(a)-rank(b)).filter(m=>{const x=+m.anchor.dataset.screenX,y=+m.anchor.dataset.screenY;
+      const clash=!m.isRegion&&(placed.some(o=>Math.abs(o.x-x)<size&&Math.abs(o.y-y)<size)||chrome.some(r=>x>r.left&&x<r.right&&y>r.top&&y<r.bottom));m.anchor.toggleAttribute('data-culled',clash);
+      if(!clash)placed.push({x,y});return !clash;});
+    markers.filter(m=>m.anchor.hidden).forEach(m=>m.anchor.removeAttribute('data-culled'));
     const overlaps=(a,b)=>Math.max(0,Math.min(a.right,b.right)-Math.max(a.left,b.left))*Math.max(0,Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top));
     // Pins packed close on screen (small displays, tight regions) shrink with their names and the boat, down to 75%.
     const pins=visible.filter(m=>!m.isRegion),pinSize=pins[0]?.button.offsetWidth||0;let gap=Infinity;
     pins.forEach((a,i)=>pins.slice(i+1).forEach(b=>{gap=Math.min(gap,Math.hypot(a.anchor.dataset.screenX-b.anchor.dataset.screenX,a.anchor.dataset.screenY-b.anchor.dataset.screenY));}));
-    root.style.setProperty('--marker-scale',String(pinSize&&gap<Infinity?Math.min(1,Math.max(.75,gap/(pinSize*3))):1));
+    root.style.setProperty('--marker-scale',String(!isPhone()&&pinSize&&gap<Infinity?Math.min(1,Math.max(.9,gap/(pinSize*3))):1));
     const icons=visible.map(m=>m.button.querySelector('.ke-pin').getBoundingClientRect());
     icons.forEach((r,i)=>{icons[i]={left:r.left-3,right:r.right+3,top:r.top-3,bottom:r.bottom+3};});
-    // Destination labels also avoid the on-map controls, which matter most in the short map strip on phones.
-    const controls=[...root.querySelectorAll('.ke-destination-nav button,.ke-nav .ke-btn')].map(el=>el.getBoundingClientRect())
-      .filter(r=>r.width>0&&r.height>0).map(r=>({left:r.left-4,right:r.right+4,top:r.top-4,bottom:r.bottom+4}));
-    visible.sort((a,b)=>Number(b.point.id===activeLocation)-Number(a.point.id===activeLocation));
+    // Names also keep clear of the boat's hull (it carries no caption of its own).
+    if(!boat.hidden){const r=boat.querySelector('.ke-boat-hull').getBoundingClientRect();if(r.width)icons.push({left:r.left-3,right:r.right+3,top:r.top-3,bottom:r.bottom+3});}
+    // Names also avoid the breadcrumb, the page title and the zoom buttons.
+    const controls=controlBoxes().map(b=>({left:b.l+stageRect.left,right:b.r+stageRect.left,top:b.t+stageRect.top,bottom:b.b+stageRect.top}));
     visible.forEach(m=>{
       delete m.button.dataset.labelHidden;
       const requested=m.point.label||'bottom';
       const preferred=[...(m.isRegion?['top']:[]),'bottom','right','left'].includes(requested)?requested:'bottom';
       let best=preferred,score=Infinity,blocked=false;
-      // Region names always sit beside their pin, never above or below: right, or left when right would collide.
-      for(const side of m.isRegion?['right','left']:[...new Set([preferred,'bottom','right','left','top'])]){
+      // Region names sit beside their pin (right, else left); above or below only when both sides would collide or leave the map.
+      for(const side of m.isRegion?['right','left','top','bottom']:[...new Set([preferred,'bottom','right','left','top'])]){
         m.button.dataset.label=side;
         const r=m.button.querySelector('.ke-marker-label').getBoundingClientRect();
-        const edge=Math.max(0,stageRect.left+area.x+4-r.left)+Math.max(0,r.right-(stageRect.left+area.x+area.width-4))+
+        const inset=m.isRegion?NAME_INSET:4,edge=Math.max(0,stageRect.left+area.x+inset-r.left)+Math.max(0,r.right-(stageRect.left+area.x+area.width-inset))+
           Math.max(0,stageRect.top+area.y+4-r.top)+Math.max(0,r.bottom-(stageRect.top+area.height+area.y-4));
         const covered=controls.reduce((sum,box)=>sum+overlaps(r,box),0);
         const cost=occupied.reduce((sum,box)=>sum+overlaps(r,box),0)+icons.reduce((sum,box)=>sum+overlaps(r,box),0)+covered*4+edge*100;
-        if(cost<score){score=cost;best=side;blocked=covered>0||edge>0;}
+        const onPin=icons.slice(0,visible.length).some(box=>overlaps(r,box)>0);
+        if(cost<score){score=cost;best=side;blocked=covered>0||edge>0||onPin;}
         if(cost===0)break;
       }
       m.button.dataset.label=best;
-      // A neighbouring destination whose name cannot clear the controls or the visible map keeps only its pin.
-      // Region names always show (on the overview they are the only way in).
-      if(blocked&&!m.isRegion&&m.point.id!==activeLocation){m.button.dataset.labelHidden='true';return;}
+      // An island whose name cannot clear the controls, the visible map or another name keeps only its pin until a closer zoom.
+      // A region name gives way only to the controls, the pane edge and other pins (the zoom buttons are a no-label zone, 2 Dec); its pin
+      // stays, so the way in is still there, and the overview camera always frames every region name clear.
+      if(m.isRegion?blocked:blocked||score>0){m.button.dataset.labelHidden='true';return;}
       const r=m.button.querySelector('.ke-marker-label').getBoundingClientRect();
       occupied.push({left:r.left-3,right:r.right+3,top:r.top-3,bottom:r.bottom+3});
     });
+    // Faint island names (Indonesia view only) give way to every pin, name and control.
+    geoLabels.forEach(g=>{g.el.hidden=view!=='world';if(g.el.hidden)return;delete g.el.dataset.hidden;
+      const r=g.el.getBoundingClientRect(),edge=r.left<stageRect.left+4||r.right>stageRect.left+area.x+area.width-4;
+      const boatBoxes=boat.hidden?[]:[boat.querySelector('.ke-boat-hull').getBoundingClientRect()];
+      if(edge||[...occupied,...icons,...controls,...boatBoxes].some(b=>overlaps(r,b)>0))g.el.dataset.hidden='true';});
   }
   function updateChrome() {
-    root.dataset.view=view;intro.hidden=view!=='world';nav.hidden=view==='world';destinationNav.hidden=view!=='location'||lookup[activeRegion].members.length<2;
-    if(view==='world')closeRegionMenu();
-    if(activeRegion){
-      const current=$('.ke-region-current');
-      // Keep the selected label static: replacing a rolling hover copy caused a flash.
-      if(current.dataset.region!==activeRegion){current.dataset.region=activeRegion;current.textContent=lookup[activeRegion].name;regionToggle.setAttribute('aria-label',`Region: ${lookup[activeRegion].name}. Choose another region`);}
-      regionOptions.forEach(option=>option.toggleAttribute('aria-current',option.dataset.regionOption===activeRegion));
-    }
+    root.dataset.view=view;intro.hidden=view!=='world';
+    // Breadcrumb: "Indonesia" is the current page on the overview and the way back from a region.
+    const back=$('[data-action=world]');
+    if(view==='world'){back.setAttribute('aria-current','page');back.removeAttribute('aria-label');}
+    else{back.removeAttribute('aria-current');back.setAttribute('aria-label','Back to Indonesia');}
+    $('.ke-region-current').textContent=activeRegion?lookup[activeRegion].name:'Choose a region';
+    regionToggle.setAttribute('aria-label',activeRegion?`Region: ${lookup[activeRegion].name}. Choose another region`:'Choose a region');
+    regionOptions.forEach(option=>option.toggleAttribute('aria-current',option.dataset.regionOption===activeRegion));
     if(view!=='world')hovered=null;
     renderGlow();
-    status.textContent=view==='world'?'Showing all regions':view==='region'?`Showing ${lookup[activeRegion].name} destinations`:`Charter details for ${lookup[activeLocation].name}`;
+    status.textContent=view==='world'?'Showing all regions':`Showing ${lookup[activeRegion].name}`;
     menu.inert=root.dataset.sidebar==='collapsed';
+    // Phones: the region's expedition link sits in the sheet head, beside the name, seen without opening the sheet (F).
+    const peek=$('.ke-expedition-peek');peek.hidden=view==='world';
+    if(activeRegion){peek.href=expeditionUrl(lookup[activeRegion]);peek.innerHTML=expeditionLabel(lookup[activeRegion]);}
     renderMenu();
+  }
+  // Every count the visitor sees follows the filters: region words on the map and cards, the header and the sheet bar (C).
+  // With a month chosen, regions with nothing open that month step back (quiet) and the others glow; the words say which (I).
+  function syncCounts() {
+    lit=[];
+    regions.forEach(region=>{const {open,label:words}=regionState(region);if(charterView==='month'&&open)lit.push(region.id);
+      root.querySelector(`.ke-anchor[data-id="${region.id}"]`)?.toggleAttribute('data-quiet',!open);
+      root.querySelectorAll(`.ke-anchor[data-id="${region.id}"] .ke-region-words`).forEach(el=>{el.textContent=words;});
+      root.querySelector(`.ke-anchor[data-id="${region.id}"] .ke-region`)?.setAttribute('aria-label',`${region.name} region, ${words}`);});
+    renderGlow();
+  }
+  // The "When" strip on the map: All dates, then every month to the end of the schedule, each with what is open in words.
+  // Marks follow the place on screen and the filters, from the same summary as the list (rule 11).
+  let whenShown=null;
+  function renderWhen() {
+    const today=dateKey(),now={year:+today.slice(0,4),month:+today.slice(5,7)-1},bounds=monthRange(trips,null),ids=idsOf(placeId());
+    const pressed=charterView==='month'?`${rangeMonth.year}-${rangeMonth.month}`:'all';let year=null,html='';
+    const all=filterSailings(trips,{ids,...filters}).sailings.length;
+    html+=`<button type="button" class="ke-when-chip ke-when-all" data-charter-view="all" aria-pressed="${pressed==='all'}" aria-label="All dates, ${all} open"><b>All dates</b></button>`;
+    for(let i=Math.max(monthIndex(now),monthIndex(bounds.min));i<=monthIndex(bounds.max);i++){
+      const m={year:Math.floor(i/12),month:i%12},s=summaryFor({ids,month:m,...filters}),n=s.entries.filter(e=>e.kind==='open'||e.state==='available').length,key=`${m.year}-${m.month}`;
+      if(m.year!==year){html+=`<span class="ke-when-year" aria-hidden="true">${m.year}</span>`;year=m.year;}
+      html+=`<button type="button" class="ke-when-chip${n?' has-open':''}" data-when="${key}" aria-pressed="${pressed===key}" aria-label="${monthName(m)}, ${n?`${n} open`:'nothing open'}"><b>${MONTHS_SHORT[m.month]}</b>${n?`<span>${n} open</span>`:''}</button>`;
+    }
+    const left=whenList.scrollLeft;whenList.innerHTML=html;whenList.scrollLeft=left;
+    // Bring the chosen month into view only when it changes, so a visitor's own scrolling is kept.
+    if(whenShown!==pressed){whenShown=pressed;const chip=whenList.querySelector('[aria-pressed=true]');
+      if(chip)whenList.scrollLeft=pressed==='all'?0:chip.offsetLeft-whenList.clientWidth/2+chip.offsetWidth/2;}
   }
   // ---- The schedule menu: one panel for the overview, a region and a destination ----
   // DD MMMM YYYY, e.g. 07 May 2027: used where the full period is spelled out (quick dates field and its Departure/Return boxes).
   const longDate=key=>new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(`${key}T00:00:00Z`));
   const shortDate=(key,year=true)=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',...(year?{year:'numeric'}:{}),timeZone:'UTC'}).format(new Date(`${key}T00:00:00Z`));
-  const rangeLabel=()=>!range.from?'':range.to&&range.to!==range.from?`${shortDate(range.from,range.from.slice(0,4)!==range.to.slice(0,4))} – ${shortDate(range.to)}`:shortDate(range.from);
+  const rangeLabel=()=>!range.from?'':datesLabel(range.from,range.to||range.from);
   const monthName=({year,month})=>`${MONTHS_LONG[month]} ${year}`;
-  const charterCount=n=>`${n} ${n===1?'charter':'charters'}`;
-  // The place the menu shows: the open destination, else the open region, else everywhere.
-  const placeId=()=>view==='location'?activeLocation:view==='region'?activeRegion:null;
+  // The place the menu shows: the open region, else everywhere.
+  const placeId=()=>noteFor?.point.id||activeRegion;
   const idsOf=id=>!id?null:lookup[id].members?[...lookup[id].members]:[id];
-  const dates=()=>range.from?{from:range.from,to:range.to||range.from}:{};
-  // Bookable charters for a place, within the quick dates if picked; "By month" narrows to the month on screen.
-  const listFor=(id,monthly=charterView==='month')=>listCharters(trips,{ids:idsOf(id),...dates(),...(monthly?{month:rangeMonth}:{})});
-  const monthsFor=id=>charterMonths(listFor(id,false));
-  // The calendar keeps booked and held days (red, on hold) but drops charters that have already sailed.
-  const calendarTrips=id=>{const ids=idsOf(id);return notSailed(trips).filter(t=>!ids||t.locations.some(l=>ids.includes(l)));};
-  // "By month" opens on the place's first month with charters, unless the month on screen already has some.
+  // The list's period: picked dates win, else the month on screen ("By month"), else today onwards ("All sailings").
+  const period=()=>range.from?{from:range.from,to:range.to||range.from}:charterView==='month'?{month:rangeMonth}:{};
+  const listOptions=(id=placeId())=>({ids:idsOf(id),...period(),...filters,showBooked});
+  // Rule 11: one summary feeds the list header, the list and (per month) the picker dot, so they cannot disagree.
+  const summaryFor=(options=listOptions())=>periodSummary(trips,options,dateKey(),dayInfo);
+  const filtered=()=>Boolean(filters.booking||filters.length);
+  // Months holding a listed sailing for the place and filters ("By month" opens on the first; the calendar link steps through).
+  const monthsFor=id=>charterMonths(filterSailings(trips,{ids:idsOf(id),...filters}).sailings);
+  const openCount=()=>filterSailings(trips,{...filters}).sailings.length;
+  // "About the The Mentawais ..." reads wrong: a region name that starts with "The" drops it here.
+  const expeditionLabel=region=>`About the ${escapeHTML(region.name.replace(/^the /i,''))} expedition`;
+  const expeditionUrl=region=>`https://www.kudanil.com/bespoke-expeditions${region?.anchor?`#${encodeURIComponent(region.anchor)}`:''}`;
+  // "By month" opens on the place's first month with a listed sailing, unless the month on screen already has one.
   function fitMonth() {
     const months=monthsFor(placeId());
     if(rangeMonth&&months.some(m=>monthIndex(m)===monthIndex(rangeMonth)))return false;
     rangeMonth=months[0]||monthRange(trips,null).min;return true;
   }
-  function paintAvailability() {
-    markers.forEach(m=>{
-      const count=listFor(m.point.id).length;
-      m.anchor.toggleAttribute('data-unavailable',!count);
-      if(!m.isRegion)return;
-      // Phones list regions as buttons under the map; they dim the same way.
-      root.querySelector(`.ke-region-list [data-region="${m.point.id}"]`)?.toggleAttribute('data-unavailable',!count);
-      m.button.setAttribute('aria-label',`${m.point.name} region, ${count?charterCount(count):'no charters'}`);
-    });
-    renderGlow();
-  }
-  // Day grid. `menuDays` (the menu calendar) makes only bookable days buttons and marks the tapped charter's days;
-  // without it (quick dates) every future day is a button for picking a range.
-  const dayWords={available:'available',open:'available, enquire',booked:'booked',unavailable:'on request',drydock:'on request'};
-  function dateGrid(cells,today,range,menuDays=null) {
-    const end=range.to||range.from;
-    // Same-colour neighbours in a week join into one band (runs), like Kumo/Meta pickers; ends of a run are rounded.
-    // Open days (no sailing) wear the same green as charter days: one "available" for guests.
-    const look=status=>status==='open'?'available':status==='drydock'?'unavailable':status;
-    const tone=cell=>!cell||cell.outside||cell.past?'':(cell.key===range.from||(range.to&&cell.key===range.to))?'cap':menuDays?.has(cell.key)?'picked':(range.from&&cell.key>range.from&&cell.key<end?'in':look(cell.status));
+  // Day grid: available days are green and join into one block, across week rows too (square where the block runs on, rounded
+  // only at its real ends); every other day is a plain muted number that names its state on hover (title) and tap (caption). The selection is painted on top by
+  // paintBand. `menu` (the panel calendar) makes past days plain text; quick dates keep them as disabled buttons.
+  const dayWords={available:'available',open:'available',booked:'booked',unavailable:'on request',drydock:'on request'};
+  function dateGrid(cells,today,menu=false) {
+    const look=c=>!c||c.outside||c.past?'':c.status==='open'?'available':c.status==='drydock'?'unavailable':c.status;
     return ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map(day=>`<span class="ke-weekday" aria-label="${day}">${day[0]}</span>`).join('')+
       cells.map((cell,i)=>{
-        // Days outside the month are plain spacers (no hover, no box). Always six weeks, so the panel never changes height between months.
+        // Days outside the month are plain spacers. Always six weeks, so the panel never changes height between months.
         if(cell.outside)return '<span class="ke-rday-pad" aria-hidden="true"></span>';
-        const banded=range.to&&range.to>range.from,inside=range.from&&cell.key>range.from&&cell.key<end;
-        const band=c=>c&&!c.outside&&!c.past&&((range.from&&c.key>=range.from&&c.key<=end)||menuDays?.has(c.key));
-        const classes=[band(cell)&&'in-band',band(cell)&&!(i%7&&band(cells[i-1]))&&'band-l',band(cell)&&!(i%7<6&&band(cells[i+1]))&&'band-r',menuDays&&cell.key===pickedDay&&'is-tapped','ke-rday',cell.past?'past':cell.status==='open'?'available open':cell.status==='drydock'?'unavailable drydock':cell.status,cell.key===range.from&&'is-start',range.to&&cell.key===range.to&&'is-end',banded&&(cell.key===range.from||cell.key===range.to)&&'has-band',inside&&'is-inside',menuDays?.has(cell.key)&&'is-picked',cell.key===today&&'is-today',tone(cell)&&i%7&&tone(cells[i-1])===tone(cell)&&'run-l',tone(cell)&&i%7<6&&tone(cells[i+1])===tone(cell)&&'run-r'].filter(Boolean).join(' ');
-        const label=`${shortDate(cell.key)}${cell.past?'':`, ${dayWords[cell.status]}`}`;
-        // In the menu every coming day reacts: green shows its charter or an enquiry, red and dry dock say why and who to ask.
-        if(menuDays&&cell.past)return `<span class="${classes}" aria-label="${label}"><span>${cell.day}</span></span>`;
-        return `<button type="button" class="${classes}" data-day="${cell.key}" ${cell.past?'disabled':''} aria-pressed="${Boolean(cell.key===range.from||cell.key===range.to||inside||menuDays?.has(cell.key))}"
-          aria-label="${label}"><span>${cell.day}</span></button>`;
+        const tone=look(cell);
+        const green=tone==='available',classes=['ke-rday',cell.past?'past':green?'available':'muted',cell.key===today&&'is-today',green&&look(cells[i-1])==='available'&&'run-l',green&&look(cells[i+1])==='available'&&'run-r'].filter(Boolean).join(' ');
+        const word=dayWords[cell.status],label=`${shortDate(cell.key)}${cell.past?'':`, ${word}`}`,title=cell.past?'':` title="${word[0].toUpperCase()}${word.slice(1)}"`;
+        if(menu&&cell.past)return `<span class="${classes}" data-key="${cell.key}" aria-label="${label}"><span>${cell.day}</span></span>`;
+        return `<button type="button" class="${classes}" data-key="${cell.key}" data-day="${cell.key}" data-state="${cell.status}"${title} ${cell.past?'disabled':''} aria-pressed="false" aria-label="${label}"><span>${cell.day}</span></button>`;
       }).join('');
+  }
+  // One selection look for every state (the first tap, picked dates, the hover preview before the last-day tap): solid navy caps
+  // on the first and last day, a navy outline between them (owner, 2 Dec 2026: "one consistent flow", like Airbnb's range).
+  // The band is a navy outline (owner: "I liked the blue outlines"): every day in it draws the line above it, and a day with no
+  // band day under it also draws the line below, so rows share one line and the outline runs as one shape across the weeks.
+  function paintBand(grid,from,to=from) {
+    const cells=[...grid.children].filter(el=>!el.classList.contains('ke-weekday')),inside=cells.map(el=>Boolean(from)&&el.dataset.key>=from&&el.dataset.key<=to);
+    cells.forEach((el,i)=>{if(!el.dataset.key)return;const k=el.dataset.key,cap=inside[i]&&(k===from||k===to);
+      el.classList.toggle('in-band',inside[i]&&!cap);el.classList.toggle('band-floor',inside[i]&&!cap&&!inside[i+7]);
+      el.classList.toggle('band-start',inside[i]&&k===from);el.classList.toggle('band-end',inside[i]&&k===to);
+      if(el.tagName==='BUTTON')el.setAttribute('aria-pressed',String(inside[i]));});
   }
   function syncView() {
     root.querySelectorAll('[data-charter-view]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.charterView===charterView)));
   }
   function renderCalendar() {
-    const today=dateKey(),scope=calendarTrips(placeId()),picked=new Set();
-    monthlyNav.sync();
-    scope.filter(t=>t.status==='available'&&pickedDay&&t.start<=pickedDay&&t.end>=pickedDay).forEach(t=>{for(let k=t.start;k<=t.end;k=shiftKey(k,{days:1}))picked.add(k);});
-    if(pickedDay&&!picked.size)picked.add(pickedDay);
-    const cells=monthCells(rangeMonth.year,rangeMonth.month,trips,idsOf(placeId()),today,dayInfo).map(cell=>({...cell,past:cell.key<today}));
-    $('.ke-range-grid').innerHTML=dateGrid(cells,today,range,picked);
-    const next=nextMonth(),find=$('.ke-range [data-find-month]');
-    find.hidden=!next;if(next)find.dataset.findMonth=`${next.year}-${next.month}`;
+    const today=dateKey(),bounds=monthRange(trips,null);
+    $('.ke-range .ke-month').textContent=monthName(rangeMonth);
+    $('.ke-range [data-step="-1"]').disabled=monthIndex(rangeMonth)<=Math.max(monthIndex(bounds.min),monthIndex({year:+today.slice(0,4),month:+today.slice(5,7)-1}));
+    $('.ke-range [data-step="1"]').disabled=monthIndex(rangeMonth)>=monthIndex(bounds.max);
+    calToggle.setAttribute('aria-expanded',String(calendarOpen));$('.ke-calendar-body').hidden=!calendarOpen;
+    const cells=monthCells(rangeMonth.year,rangeMonth.month,trips,idsOf(placeId()),today,calInfo()).map(cell=>({...cell,past:cell.key<today}));
+    const grid=$('.ke-range-grid');grid.innerHTML=dateGrid(cells,today,true);
+    selection=range.from?[range.from,range.to||range.from]:pickedDay?[pickedDay,pickedDay]:[null];paintBand(grid,...selection);
   }
-  // Always shown when there is somewhere to go (owner, 29 Oct): the next month after the one on screen with charters, wrapping to the first.
-  function nextMonth() {
-    const months=monthsFor(placeId()),current=monthIndex(rangeMonth);
-    const next=months.find(m=>monthIndex(m)>current)||months[0];
-    return next&&monthIndex(next)!==current?next:null;
+  // The region where the boat spends free dates in the month on screen, when it is not the place on screen.
+  function boatAwayThisMonth(id) {
+    const ids=idsOf(id),today=dateKey(),last=new Date(Date.UTC(rangeMonth.year,rangeMonth.month+1,0)).getUTCDate();
+    for(let d=1;d<=last;d++){const key=`${rangeMonth.year}-${String(rangeMonth.month+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+      if(key<today||dayStatus(trips,null,key,today,calInfo())!=='open')continue;
+      const at=boatRegion(freeWindow(key,today,{trips,...dayInfo}),dayInfo);
+      return at&&!lookup[at].members.some(m=>ids.includes(m))?lookup[at].name:null;}
+    return null;
   }
-  // Route stops that are other map destinations become links to them; ports without a pin, and the destination
-  // already open, stay plain text. Padang is the departure port for every Mentawai sailing.
-  const placeAliases={padang:'mentawai'};
-  function routeMarkup(route,current) {
-    return route.split(/\s+-\s+/).map(place=>{
-      const key=place.trim().toLowerCase();
-      const target=locations.find(location=>location.name.toLowerCase()===key)?.id||(lookup[placeAliases[key]]?placeAliases[key]:null);
-      return target&&target!==current?`<button type="button" class="ke-route-link" data-go-location="${escapeHTML(target)}" aria-label="Show ${escapeHTML(lookup[target].name)} on the map">${escapeHTML(place)}</button>`:escapeHTML(place);
-    }).join(' - ');
+  // The first available trip or free dates after the month on screen, for the place and filters on screen.
+  function nextAvailable() {
+    for(let i=monthIndex(rangeMonth)+1,last=monthIndex(monthRange(trips,null).max);i<=last;i++){
+      const month={year:Math.floor(i/12),month:i%12},hit=summaryFor({...listOptions(),from:null,to:null,month,showBooked:false}).entries.find(e=>e.state==='available');
+      if(hit)return {month,dates:hit.dates??hit.trip.dates};
+    }
+    return null;
   }
   const tripImage=t=>safeUrl(!options.trips&&t.asset?new URL(`./assets/${t.asset}`,KE_ASSET_BASE).href:t.img);
-  // One card everywhere (the September drawer card): overview cards also name their region, as a link to it.
+  const contactHref=args=>escapeHTML(contactLink(contactUrl,args));
+  // Sailing card, in MAP-LOGIC order: regions, dates, nights, booking type and state (never a rate: "Contact us for rates"),
+  // Visits, Embark/Disembark with airports, then "About the expedition" and "Enquire" (prefilled dates, region, type, nights).
   function tripCard(t,id) {
-    const tripRegions=regions.filter(region=>t.locations.some(l=>region.members.includes(l)));
-    const where=id?'':`<p class="ke-trip-region">${tripRegions.map(region=>`<button type="button" class="ke-route-link" data-go-region="${escapeHTML(region.id)}">${escapeHTML(region.name)}</button>`).join(', ')}</p>`;
+    const d=sailingDetails(t,{locations,regions}),home=lookup[d.regions[0]?.id];
+    // Other regions are links that move the map there; the open region is plain text.
+    const where=d.regions.map(r=>r.id===id?escapeHTML(r.name):`<button type="button" class="ke-route-link" data-go-region="${escapeHTML(r.id)}">${escapeHTML(r.name)}</button>`);
     const match=pickedDay&&t.start<=pickedDay&&t.end>=pickedDay;
-    const destinationName=id?lookup[id].name:tripRegions[0]?.name||'Indonesia';
-    return `<article class="ke-trip${match?' is-match':''}">
-        <img src="${tripImage(t)}" alt="${escapeHTML(t.route)} expedition" loading="lazy">
-        <div class="ke-trip-main"><div class="ke-trip-heading"><div class="ke-trip-top"><h4>${escapeHTML(t.dates)}</h4><span class="ke-nights">${escapeHTML(t.nights)} nights</span></div><div class="ke-trip-tags"><span class="ke-status available ${t.type==='cabin'?'cabin':'private'}">${t.type==='cabin'?'Cabin booking':'Private charter'}</span></div></div>
-        <p class="ke-trip-route">${routeMarkup(t.route,id)}</p>${where}<p class="ke-activity">${escapeHTML(t.activity)}</p>
-        <a class="ke-book" href="${escapeHTML(contactLink(contactUrl,{trip:t,destinationName,range:range.from?rangeLabel():null}))}" target="_blank" rel="noopener">${t.type==='cabin'?'Book your cabin':'Reserve this trip'}</a></div></article>`;
+    const port=(word,fly,p)=>p?`<div><dt>${word}</dt><dd>${escapeHTML(p.name)}${p.airport?` · ${fly} ${escapeHTML(p.airport.label)}`:''}</dd></div>`:'';
+    const tone=d.state==='booked'?'booked':`available ${d.booking==='cabins'?'cabin':'private'}`;
+    // data-visits: the map lights these islands and its ports while the card is hovered or tapped (highlightVisits).
+    const visits=[...new Set([...t.locations,...[d.embark,d.disembark].map(p=>p&&pinOfPort(p.name)).filter(Boolean)])];
+    // A crossing names both ends in the enquiry, not just the region on screen (Jess).
+    const where2=d.crossing?d.regions.map(r=>r.name).join(' and '):id?lookup[id].name:home?.name||'Indonesia';
+    return `<article class="ke-trip${match?' is-match':''}${d.state==='booked'?' is-booked':''}" data-visits="${escapeHTML(visits.join(' '))}" data-start="${t.start}" data-end="${t.end}">
+        <img src="${tripImage(t)}" alt="${escapeHTML(d.route)} expedition" loading="lazy">
+        <div class="ke-trip-head">${d.crossing?`<p class="ke-trip-region ke-crossing">From ${where[0]} to ${where.at(-1)}</p>`:id?'':`<p class="ke-trip-region">${where.join(' · ')}</p>`}
+          <h4>${escapeHTML(d.dates)}</h4>
+          <p class="ke-trip-meta"><span class="ke-nights">${escapeHTML(d.nightsLabel)}</span><span class="ke-status ${tone}">${escapeHTML(d.bookingLabel)}</span></p></div>
+        <div class="ke-trip-body">
+          <dl class="ke-facts">${d.visitsLabel?`<div><dt>Visits</dt><dd>${escapeHTML(d.visitsLabel)}</dd></div>`:''}${port('Embark','fly into',d.embark)}${port('Disembark','fly out of',d.disembark)}</dl>
+          <div class="ke-trip-actions"><a class="ke-about" href="${escapeHTML(expeditionUrl(home))}" target="_blank" rel="noopener">About the expedition</a>
+            <a class="ke-book" href="${contactHref({trip:t,destinationName:where2,range:range.from?rangeLabel():null})}" target="_blank" rel="noopener">${RATES_LINE}</a></div></div></article>`;
   }
-  const planLink=(name,when,label='Get in touch to plan your next adventure')=>`<a class="ke-book" href="${escapeHTML(contactLink(contactUrl,{destinationName:name,range:when}))}" target="_blank" rel="noopener">${label}</a>`;
-  // A tapped day or chosen dates without a charter card never close the door (owner 6 Nov): no "booked" or "unavailable",
-  // only an invitation to the reservations team. One quiet block; the trip card keeps the only solid button.
+  // Free days (no voyage anywhere) are a private charter waiting to be planned: one green entry, never "No charters".
+  // One primary action per panel state (owner, 2 Dec 2026): a free-dates card has its own enquiry like a trip card, and none
+  // while picked dates carry the panel's enquiry.
+  function openCard(entry,id) {
+    const match=pickedDay&&entry.start<=pickedDay&&entry.end>=pickedDay,where=!id&&lookup[entry.region]?` in ${escapeHTML(lookup[entry.region].name)}`:'';
+    return `<article class="ke-open${match?' is-match':''}" data-start="${entry.start}" data-end="${entry.end}"><h4>${OPEN_ENTRY_TITLE}${where}</h4>
+      <p class="ke-open-dates">Available ${escapeHTML(entry.dates)} · from ${entry.minNights} nights</p>
+      ${range.from?'':`<div class="ke-trip-actions"><a class="ke-book" href="${contactHref(openEnquiry(entry,id))}" target="_blank" rel="noopener">Enquire about these dates</a></div>`}</article>`;
+  }
+  // The enquiry names the region only where the boat is (next to a voyage there); elsewhere it is a wish, never a claim (B).
+  function openEnquiry(entry,id) {
+    const region=id&&lookup[id],here=!region||entry.near.some(l=>region.members.includes(l));
+    return here?{destinationName:region?region.name:'Indonesia',range:entry.dates}:{destinationName:'Indonesia',range:entry.dates,wish:region.name};
+  }
+  // A tapped day without a sailing never closes the door (owner 6 Nov): no "unavailable", only an invitation to the team.
   const fullDate=key=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(`${key}T00:00:00Z`));
-  const INVITE="Speak with our team and we'll craft a voyage around your dates.";
-  const noteBlock=(title,body,name,when,label='Enquire about these dates')=>`<div class="ke-day-note"><p class="ke-day-note-title">${escapeHTML(title)}</p><p>${escapeHTML(body)}</p>
-    <a class="ke-day-note-link" href="${escapeHTML(contactLink(contactUrl,{destinationName:name,range:when}))}" target="_blank" rel="noopener">${label}</a></div>`;
-  function dayNote(id,key) {
-    const status=dayStatus(trips,idsOf(id),key,dateKey(),dayInfo),name=id?lookup[id].name:'Indonesia',when=shortDate(key);
-    if(status==='available')return '';
-    if(status==='open')return noteBlock(fullDate(key),'Kudanil Explorer is free on this date for a private charter.',name,when);
-    return noteBlock(fullDate(key),INVITE,name,when);
+  // After a first tap: one quiet line with that day's state (only when it is not available) and the minimum stay.
+  const minStay=()=>minNightsFor(idsOf(placeId()),regions);
+  function dayCaption(id,key) {
+    const status=dayStatus(trips,idsOf(id),key,dateKey(),calInfo()),state=status==='available'||status==='open'?'':` is ${dayWords[status]}`;
+    return `<p class="ke-day-caption" role="status">${escapeHTML(fullDate(key))}${state}. Choose your last day (minimum ${minStay()} nights).</p>`;
   }
-  // Never a dead end: say what is missing, then offer the next step.
-  function emptyMarkup(id,monthly) {
-    const name=id?lookup[id].name:'Indonesia';
-    if(monthly&&!range.from){
-      const next=nextMonth();
-      return `<h3>No charters in ${monthName(rangeMonth)}</h3><div class="ke-menu-actions">${next?`<button type="button" class="ke-btn" data-find-month="${next.year}-${next.month}">Show ${monthName(next)}</button>`:''}${planLink(name,range.from?rangeLabel():monthName(rangeMonth))}</div>`;
+  const listDates=entries=>{const shown=entries.slice(0,3).map(e=>e.dates),more=entries.length-shown.length;
+    return more?`${shown.join(', ')} and ${more} more`:shown.length>1?`${shown.slice(0,-1).join(', ')} and ${shown.at(-1)}`:shown[0];};
+  // An empty list always says why in words and what the visitor can do next; it never contradicts green days.
+  function emptyState(id,title) {
+    const name=id?lookup[id].name:'Indonesia',base=summaryFor({...listOptions(id),booking:null,length:null,showBooked:false});
+    if(filtered()&&base.entries.length){
+      const chosen=FILTER_CHIPS.filter(c=>filters[c.group]===c.value).map(c=>c.label).join(' and ');
+      const windows=base.entries.filter(e=>e.kind==='open'),others=base.sailings;
+      return `<div class="ke-day-note"><p class="ke-day-note-title">No trips match ${escapeHTML(chosen)} in ${escapeHTML(title)}.</p>
+        ${windows.length?`<p>The boat is free for a private charter on ${escapeHTML(listDates(windows))}.</p>`:''}${others?`<p>${tripCount(others,'available ')} without these filters.</p>`:''}
+        <div class="ke-note-actions"><button type="button" class="ke-text-btn" data-clear-filters>Clear filters</button>
+        <a class="ke-day-note-link" href="${contactHref({destinationName:name,range:title})}" target="_blank" rel="noopener">Enquire about these dates</a></div></div>`;
     }
-    if(range.from)return noteBlock(rangeLabel(),INVITE,name,rangeLabel());
-    const region=id&&regionOf(id),nearby=region&&region.id!==id?listFor(region.id).slice(0,2):[];
-    return `<p class="ke-empty">${id?`No expeditions to ${escapeHTML(name)} are planned yet.`:'No upcoming expeditions are planned yet.'}</p>
-      <div class="ke-menu-actions">${planLink(name,null)}</div>${nearby.length?`<h3>Nearby in ${escapeHTML(region.name)}</h3>${nearby.map(t=>tripCard(t,null)).join('')}`:''}`;
+    // Nothing available in the month on screen: one positive step to the next available dates, and the team (owner, 2 Dec 2026:
+    // never lead with "booked" or "on request").
+    const touch=`<a class="ke-book ke-get-in-touch" href="${contactHref({destinationName:name,range:null})}" target="_blank" rel="noopener">${GET_IN_TOUCH}</a>`;
+    const ahead=nextAvailable(),aheadButton=ahead?`<button type="button" class="ke-next-btn" data-find-month="${ahead.month.year}-${ahead.month.month}">Next available: ${escapeHTML(ahead.dates)}</button>`:'';
+    // Picked dates carry the panel's one enquiry above; only the step to the next available dates may follow.
+    if(range.from)return aheadButton&&`<div class="ke-next">${aheadButton}</div>`;
+    if(noteFor&&!filterSailings(trips,{ids:[id]}).sailings.length)return `<div class="ke-next"><p class="ke-next-title">No trips planned here yet.</p>${touch}</div>`;
+    // The boat is free this month but in another region: say where, and offer to bring her here (relocation, answer 11).
+    const away=id&&boatAwayThisMonth(id);
+    if(away)return `<div class="ke-next"><p class="ke-next-title">Kudanil Explorer is in ${escapeHTML(away)} in ${escapeHTML(MONTHS_LONG[rangeMonth.month])}.</p>${aheadButton}
+      <a class="ke-book ke-get-in-touch" href="${contactHref({destinationName:name,range:monthName(rangeMonth)})}" target="_blank" rel="noopener">Ask about bringing her here</a></div>`;
+    return `<div class="ke-next">${aheadButton}${touch}</div>`;
+  }
+  function syncFilters() {
+    root.querySelectorAll('[data-filter]').forEach(chip=>chip.setAttribute('aria-pressed',String(filters[chip.dataset.filter]===chip.dataset.value)));
+    const n=Object.values(filters).filter(Boolean).length;
+    $('.ke-filters-count').textContent=n?`(${n})`:'';
   }
   function renderMenu() {
-    const id=placeId(),name=id?lookup[id].name:'Schedule',monthly=charterView==='month',all=listFor(id,false),shown=listFor(id);
-    $('.ke-schedule h2').textContent=name;$('.ke-schedule-bar-title').textContent=name;
-    $('.ke-schedule-bar-count').textContent=all.length?charterCount(all.length):'No charters';
-    const datesNote=`<span>${charterCount(all.length)}, ${escapeHTML(rangeLabel())}</span><button type="button" class="ke-clear-range" data-clear-range>Clear dates</button>`;
-    const line=$('.ke-menu-line');line.classList.toggle('is-count',!id&&!range.from);
-    const anchor=id&&regionOf(id)?.anchor;
-    line.innerHTML=id?`<button type="button" class="ke-back" data-menu-back>${backGlyph}All destinations</button><a class="ke-discover" href="https://www.kudanil.com/bespoke-expeditions${anchor?'#'+anchor:''}" target="_blank" rel="noopener">About ${escapeHTML(name)}</a>`
-      :range.from?datesNote:`<span>${all.length?`${all.length} upcoming ${all.length===1?'charter':'charters'}`:'No upcoming charters'}</span>`;
-    $('.ke-range').hidden=!monthly;syncView();if(monthly)renderCalendar();
-    let html=(id&&range.from?`<p class="ke-dates-line">${datesNote}</p>`:'')+(monthly&&pickedDay?dayNote(id,pickedDay):'');
-    if(!shown.length){if(!html.includes('ke-day-note'))html+=emptyMarkup(id,monthly);}
-    else if(monthly)html+=`<h3>Charters in ${monthName(rangeMonth)}</h3>${shown.map(t=>tripCard(t,id)).join('')}`;
-    else if(!id){let last='';html+=shown.map(t=>{const m=monthName({year:+t.start.slice(0,4),month:+t.start.slice(5,7)-1}),head=m!==last?`<h3 class="ke-month-h">${m}</h3>`:'';last=m;return head+tripCard(t,null);}).join('');}
-    else html+=shown.map(t=>tripCard(t,id)).join('');
-    $('.ke-schedule-list').innerHTML=html;
+    const id=placeId(),place=noteFor?.point,region=activeRegion&&lookup[activeRegion],name=place?place.name:region?region.name:'Indonesia',monthly=charterView==='month';
+    // The sheet bar uses the same words as the region's map label; Indonesia counts each sailing once (D).
+    // A destination counts the available trips that call there, from today on (owner, 2 Dec 2026: guest words).
+    const stops=place?filterSailings(trips,{ids:[place.id],...filters}).sailings.length:0;
+    const words=place?(stops?`${tripCount(stops,'available ')} ${stops===1?'stops':'stop'} here`:'No trips planned here yet'):region?regionWords(region):charterView==='month'?monthState(null).label:sailingsLabel(openCount());
+    const back=$('.ke-place-back');back.hidden=!place;if(place)back.innerHTML=`${backGlyph}<span>${escapeHTML(region.name)}</span>`;
+    syncCounts();renderWhen();
+    $('.ke-schedule h2').textContent=name;$('.ke-schedule-bar-title').textContent=name;$('.ke-schedule-bar-count').textContent=`${words}${filtered()?' · filtered':''}`;
+    // Under the title: the region's expedition (its one primary action) and, when filters are on, "Filtered · Clear" (C).
+    const line=$('.ke-menu-line'),filterNote=filtered()?`<span class="ke-filtered-line">Filtered · <button type="button" class="ke-text-btn" data-clear-filters>Clear</button></span>`:'';
+    line.innerHTML=`<span class="ke-boat-line">${escapeHTML(boatLine)}</span>`+(region?`${region.intro?`<span class="ke-region-intro">${escapeHTML(region.intro)}</span>`:''}<a class="ke-expedition" href="${escapeHTML(expeditionUrl(region))}" target="_blank" rel="noopener">${expeditionLabel(region)}</a>${filterNote}`:filterNote);
+    $('.ke-range').hidden=!monthly;syncView();syncFilters();if(monthly)renderCalendar();
+    const summary=summaryFor(),booked=filterSailings(trips,listOptions(id)).bookedCount,dated=monthly||Boolean(range.from);
+    const title=range.from?rangeLabel():monthly?monthName(rangeMonth):'All dates';
+    // Picked dates sit in one place, the top of the list, as a chip that clears them.
+    const nights=range.to?Math.round((Date.parse(range.to)-Date.parse(range.from))/864e5):0;
+    let html=range.from?`<div class="ke-dates"><p class="ke-dates-line"><span>${escapeHTML(rangeLabel())}${nights?` · ${nights} nights`:''}</span><button type="button" class="ke-clear-range" data-clear-range aria-label="Clear dates">Clear</button></p>
+      <a class="ke-book ke-get-in-touch" href="${contactHref({destinationName:name,range:rangeLabel()})}" target="_blank" rel="noopener">Enquire about these dates</a></div>`:'';
+    if(monthly&&pickedDay&&!range.from)html+=dayCaption(id,pickedDay);
+    // "All dates" lists departures only and sums up its free dates in one entry; a month or picked dates list every window.
+    const listed=dated?summary.entries:summary.entries.filter(e=>e.kind==='sailing'),windows=summary.entries.filter(e=>e.kind==='open');
+    peekNext(listed.find(e=>e.kind==='open'||e.state==='available'));
+    if(!summary.entries.length)html+=emptyState(id,title);
+    else{
+      // All dates: the sailing count (free dates have their own entry at the end); a month or picked dates: the full headline.
+      if(summary.sailings||!dated)html+=`<div class="ke-list-head"><p>${escapeHTML(dated?summary.headline:sailingsLabel(summary.sailings))}</p></div>`;
+      // Booked sailings (only when asked for) follow under their own heading, so the month headings never run backwards.
+      let last='',booking=false;
+      html+=listed.map(e=>{
+        const bookedHead=e.state==='booked'&&!booking?(booking=true,last='',`<p class="ke-booked-h">Booked trips</p>`):'';
+        const m=dated?'':monthName({year:+e.start.slice(0,4),month:+e.start.slice(5,7)-1}),head=bookedHead+(m&&m!==last?`<h3 class="ke-month-h">${m}</h3>`:'');
+        if(m)last=m;return head+(e.kind==='open'?openCard(e,id):tripCard(e.trip,id));}).join('');
+      if(!dated&&windows.length)html+=`<div class="ke-day-note ke-open-sum"><p class="ke-day-note-title">${OPEN_ENTRY_TITLE}</p>
+        <p>Kudanil Explorer is ${listed.length?'also ':''}free on ${windows.length===1?'one more set of dates':`${windows.length} more sets of dates`}${listed.length?' between and after these trips':''}.</p>
+        <div class="ke-note-actions"><button type="button" class="ke-text-btn" data-show-month>See them month by month</button>
+        <a class="ke-day-note-link" href="${contactHref({destinationName:region?name:'Indonesia',range:null})}" target="_blank" rel="noopener">Enquire about a private charter</a></div></div>`;
+    }
+    if(booked)html+=`<button type="button" class="ke-booked-toggle" data-toggle-booked aria-pressed="${showBooked}">${showBooked?'Hide booked trips':`Show booked trips (${booked})`}</button>`;
+    $('.ke-schedule-list').innerHTML=html;highlightVisits(null);
   }
+  // Phone sheet bar: the next open entry of the list rides in the bar, so the closed sheet already answers "what's open".
+  function peekNext(entry) {
+    const el=$('.ke-peek-next');el.disabled=false;
+    if(!entry){el.innerHTML='';el.hidden=true;}
+    // One row: the short date on one line, never wrapped, and under it what and where. "Available" is said once, by the bar
+    // above (owner, 2 Dec 2026: no repeated pill).
+    const row=(dates,line)=>`<span class="ke-peek-text"><b>${escapeHTML(dates)}</b><span class="ke-peek-sub"><span>${line}</span></span></span>`;
+    if(entry?.kind==='open')el.innerHTML=row(entry.dates,!placeId()&&lookup[entry.region]?escapeHTML(lookup[entry.region].name):`Private charter · from ${entry.minNights} nights`);
+    else if(entry){const d=sailingDetails(entry.trip,{locations,regions});
+      // Indonesia names the region; a region view (already named in the bar) gives nights and booking type.
+      el.innerHTML=`<img src="${tripImage(entry.trip)}" alt="" loading="lazy">`+row(d.dates,placeId()?`${d.nightsLabel} · ${BOOKING_LABELS[d.booking]}`:d.regions.map(r=>escapeHTML(r.name)).join(' to ')||'Indonesia');}
+    if(entry)el.hidden=false;
+    syncPeek();
+  }
+  // The closed sheet shows exactly its bar; its height feeds the sheet offset and the map framing above it.
+  const syncPeek=()=>{root.style.setProperty('--sheet-peek',`${$('.ke-sheet-head').offsetHeight||56}px`);root.style.setProperty('--sheet-half',`${halfSheet()}px`);};
   function placeBoat() {
-    // The boat shows today, the chosen departure, or (once the visitor browses months) the first of the month on screen.
-    const today=dateKey(),from=range.from||(charterView==='month'&&browsed?`${rangeMonth.year}-${String(rangeMonth.month+1).padStart(2,'0')}-01`:today),day=from<today?today:from,at=boatPosition(voyages,places,day,seaway);
+    // The boat shows today, the chosen departure, or the first of the month chosen on the strip (where she sails that month).
+    const today=dateKey(),from=range.from||(charterView==='month'?`${rangeMonth.year}-${String(rangeMonth.month+1).padStart(2,'0')}-01`:today),day=from<today?today:from,at=boatPosition(voyages,places,day,seaway,movements);
     boat.hidden=!at;if(!at)return;
     boatShown={x:at.x,y:at.y};
     if(at.heading)boat.dataset.heading=at.heading>0?'east':'west';
     // Off-pin the boat names the nearest known port or destination (e.g. Ambon), so it never looks lost at sea.
     const nameAt=(point,limit)=>{let found='',best=limit;Object.entries(places).forEach(([key,p])=>{const d=Math.hypot((p.x-point.x)*19.2,(p.y-point.y)*10.8);if(d<best){best=d;found=p.name||key.replace(/(^|\s)\w/g,c=>c.toUpperCase());}});return found;};
-    // On passage between charters it reads "To Ambon"; otherwise the nearest port or destination.
+    // On passage between sailings it reads "To Ambon"; otherwise the nearest port or destination.
     const heading=at.state==='passage'&&at.voyage?.stops?.[0]?nameAt(at.voyage.stops[0],1):'';
     const close=nameAt(at,40),near=heading&&heading!==close?`To ${heading}`:close;
-    boat.dataset.label=`Kudanil Explorer on ${shortDate(day,false)}${near?`, ${near.startsWith('To ')?`sailing to ${heading}`:`near ${near}`}`:''}`;
+    boat.dataset.label=`Kudanil Explorer on ${shortDate(day,false)}${near?`, ${near.startsWith('To ')?`heading to ${heading}`:`near ${near}`}`:''}`;
     boat.setAttribute('aria-label',boat.dataset.label);
+    boatLine=`Kudanil Explorer ${day===today?'today':`on ${shortDate(day,false)}`}${near?`: ${near.startsWith('To ')?`heading to ${heading}`:`near ${near}`}`:''}`;
+    const line=$('.ke-boat-line');if(line)line.textContent=boatLine;
     planBoat();
   }
   function refreshMenu() {
-    syncQuickTrigger();paintAvailability();renderMenu();placeBoat();
+    syncQuickTrigger();renderMenu();placeBoat();
     draw();placeLabels();schedule();
   }
   function setRange(from,to=null,announce=true,keepMonth=false) {
     range={from,to};pickedDay=null;
     if(from&&!keepMonth)rangeMonth={year:Number(from.slice(0,4)),month:Number(from.slice(5,7))-1};
     refreshMenu();
-    if(announce)status.textContent=from?`${charterCount(listFor(placeId(),false).length)}, ${rangeLabel()}`:'Dates cleared';
+    if(announce)status.textContent=from?`${rangeLabel()}: ${summaryFor().headline}`:'Dates cleared';
   }
   function browseMonth(value) {
-    rangeMonth=clampMonth(value,monthRange(trips,null));pickedDay=null;browsed=true;
+    charterView='month';rangeMonth=clampMonth(value,monthRange(trips,null));pickedDay=null;
     refreshMenu();
   }
-  function setSheet(open) {
-    root.dataset.schedule=open?'open':'closed';$('.ke-schedule-bar').setAttribute('aria-expanded',String(open));
-    const content=$('.ke-schedule-scroll'),hidden=stage.clientWidth<=767&&!open;
-    if(hidden){
-      closePickers();
-      if(content.contains(document.activeElement))$('.ke-schedule-bar').focus({preventScroll:true});
-    }
-    content.inert=hidden;
+  // Phone sheet snap points: 'closed' (its bar peeks), 'half' (map and calendar share the screen), 'open' (full list).
+  function setSheet(state) {
+    root.dataset.schedule=state;lim=null;$('.ke-schedule-bar').setAttribute('aria-expanded',String(state!=='closed'));
+    const content=$('.ke-schedule-scroll'),hidden=stage.clientWidth<=767&&state==='closed';
+    if(hidden&&content.contains(document.activeElement))$('.ke-schedule-bar').focus({preventScroll:true});
+    content.inert=hidden;syncPeek();
   }
-  // Region dropdown (bottom nav): opens upward, like the site's custom select but anchored to the map's bottom edge.
+  // Phone sheet and browser Back (amendment E): opening the sheet pushes a history entry, so Back closes it first.
+  // Anything that needs the entry below (a region move, "Indonesia") pops the sheet entry first, then runs.
+  let afterPop=null;
+  function openSheet() {
+    if(root.dataset.schedule==='open')return;
+    setSheet('open');if(isPhone())history.pushState({...history.state,keSheet:true},'',location.href);
+  }
+  function closeSheet(then=null,to='closed') {
+    setSheet(to);
+    if(history.state?.keSheet){afterPop=then;history.back();}else then?.();
+  }
+  // Any snap point; leaving 'open' pops its history entry, so Back keeps meaning "close the full sheet".
+  const snapSheet=state=>state==='open'?openSheet():root.dataset.schedule==='open'?closeSheet(null,state):setSheet(state);
+  const urlFor=id=>`${location.pathname}${location.search}${id?`#${encodeURIComponent(id)}`:''}`;
+  const hashRegion=()=>{const id=decodeURIComponent(location.hash.slice(1));return regions.some(r=>r.id===id)?id:null;};
+  // Region switcher beside the breadcrumb: opens downward, like the site's custom select, and never past the screen edge.
   function openRegionMenu() {
-    closePickers();
+    closeNote();
     regionToggle.setAttribute('aria-expanded','true');regionMenu.inert=false;regionMenu.classList.add('is-open');
+    regionMenu.style.marginLeft='';const over=regionMenu.getBoundingClientRect().right-(document.documentElement.clientWidth-16);
+    if(over>0)regionMenu.style.marginLeft=`${-over}px`;
     (regionOptions.find(option=>option.hasAttribute('aria-current'))||regionOptions[0]).focus({preventScroll:true});
   }
   function closeRegionMenu(restoreFocus=false) {
@@ -939,110 +1579,57 @@ async function mountCharterMap(root,options={}) {
     if(restoreFocus)regionToggle.focus({preventScroll:true});
   }
   // A new place starts the menu at its top, with no tapped day.
-  function resetPlace(){closePickers();pickedDay=null;$('.ke-schedule-scroll').scrollTop=0;}
-  // Opening a destination needs the menu: bring it back if it was hidden (desktop) or closed (phone sheet).
-  function showMenu() {
-    if(stage.clientWidth<=767){setSheet(true);return;}
-    if(root.dataset.sidebar!=='collapsed')return;
-    root.dataset.sidebar='open';$('.ke-collapse').setAttribute('aria-expanded','true');$('.ke-expand').hidden=true;$('.ke-quick').hidden=true;closeQuick();menu.inert=false;
-  }
-  function enterRegion(id) {
-    closeRegionMenu();
-    // A single-destination region (Mentawai Islands) has nothing to choose between: open it directly.
-    if(lookup[id].members.length===1)return openLocation(lookup[id].members[0]);
-    root.dataset.moving='true';resetPlace();activeLocation=null;view='region';activeRegion=id;pointer={x:0,y:0};drift={x:0,y:0};
-    if(charterView==='month'&&fitMonth()){paintAvailability();placeBoat();}
-    updateChrome();const to=regionCamera(id);regionRestScale=to.scale;const from={...camera};camera=to;draw();updateMarkers();camera=from;draw();fly(to,1650);
+  function resetPlace(){pickedDay=null;$('.ke-schedule-scroll').scrollTop=0;}
+  // Two views: 'world' (Indonesia) and 'region'. The browser history mirrors them: entering a region from Indonesia
+  // pushes one entry, switching region replaces it, so Back (browser, Esc, "Indonesia") always lands on Indonesia.
+  // The month is never touched here (rule 8), and on phones the sheet drops to its bar so the move is seen (rule 7).
+  // The region also lives in the URL hash (#raja-ampat-papua): a reload restores it and the link can be shared (E).
+  function enterRegion(id,fromHistory=false) {
+    closeRegionMenu();closeNote();
+    if(view==='region'&&activeRegion===id){free=false;fly(regionCamera(id),700);return;}
+    if(!fromHistory&&history.state?.keSheet){closeSheet(()=>enterRegion(id));return;}
+    if(!fromHistory)history[view==='world'?'pushState':'replaceState']({...history.state,keRegion:id,keSheet:false},'',urlFor(id));
+    // Phones: the map flies to the region above a half-open sheet, so its calendar is already in reach.
+    setSheet(isPhone()?'half':'closed');root.dataset.moving='true';resetPlace();view='region';activeRegion=id;free=false;
+    updateChrome();updateMarkers();fly(regionCamera(id),1650);
     $('[data-action=world]').focus({preventScroll:true});
   }
+  function goWorld() {
+    if(view==='world')return;
+    if(history.state?.keSheet){closeSheet(goWorld);return;}
+    if(history.state?.keRegion)history.back();else{history.replaceState({...history.state,keRegion:null},'',urlFor(null));exitWorld();}
+  }
   function exitWorld() {
-    root.dataset.moving='true';const previous=activeRegion;resetPlace();activeLocation=null;view='world';activeRegion=null;
-    if(charterView==='month'&&fitMonth()){paintAvailability();placeBoat();}
-    updateChrome();const to=worldCamera();updateMarkers();fly(to,1300);
-    hideDestinationMarkers();
+    closeNote();
+    if(view==='world')return;
+    setSheet('closed');root.dataset.moving='true';const previous=activeRegion;resetPlace();view='world';activeRegion=null;free=false;
+    updateChrome();updateMarkers();fly(worldCamera(),1300);
     markers.find(m=>m.point.id===previous)?.button.focus({preventScroll:true});
   }
-  // Month/year picker: overlays the day grid in the same footprint, so the panel never jumps.
-  const pickers=[];
-  const closePickers=()=>pickers.forEach(nav=>nav.close());
-  function monthNav(section,{get,set}) {
-    const q=selector=>section.querySelector(selector),period=q('.ke-period'),panel=q('.ke-picker'),yearSelect=q('.ke-picker-year-label');
-    let year=null;
-    const isOpen=()=>period.getAttribute('aria-expanded')==='true';
-    function render() {
-      // Month dots follow the place the menu shows.
-      const bounds=monthRange(trips,null),available=monthAvailability(trips,idsOf(placeId()),year,undefined,dayInfo),now=new Date(),current=get();
-      yearSelect.innerHTML=Array.from({length:bounds.max.year-bounds.min.year+1},(_,i)=>`<option value="${bounds.min.year+i}">${bounds.min.year+i}</option>`).join('');
-      yearSelect.value=String(year);
-      q('[data-year="-1"]').disabled=year<=bounds.min.year;
-      q('[data-year="1"]').disabled=year>=bounds.max.year;
-      q('.ke-picker-months').innerHTML=MONTHS_SHORT.map((name,index)=>{
-        const value={year,month:index},outOfRange=monthIndex(value)<monthIndex(bounds.min)||monthIndex(value)>monthIndex(bounds.max);
-        const selected=monthIndex(value)===monthIndex(current),thisMonth=year===now.getFullYear()&&index===now.getMonth();
-        return `<button type="button" class="ke-picker-month${selected?' is-selected':''}${thisMonth?' is-current':''}${available[index]?' has-availability':''}" data-pick="${index}"
-          ${outOfRange?'disabled':''} aria-pressed="${selected}" aria-label="${MONTHS_LONG[index]} ${year}${available[index]?', available dates':''}">${name}</button>`;
-      }).join('');
-    }
-    function sync() {
-      const bounds=monthRange(trips,null),value=get();
-      q('.ke-month').textContent=`${MONTHS_LONG[value.month]} ${value.year}`;
-      q('[data-step="-1"]').disabled=monthIndex(value)<=monthIndex(bounds.min);
-      q('[data-step="1"]').disabled=monthIndex(value)>=monthIndex(bounds.max);
-      if(isOpen())render();
-    }
-    function open() {
-      closeRegionMenu();closePickers();
-      year=get().year;render();
-      period.setAttribute('aria-expanded','true');panel.inert=false;panel.classList.add('is-open');
-      (q('.ke-picker-month.is-selected')||q('.ke-picker-month:not(:disabled)'))?.focus({preventScroll:true});
-    }
-    function close(restoreFocus=false) {
-      if(!isOpen())return;
-      period.setAttribute('aria-expanded','false');panel.inert=true;panel.classList.remove('is-open');
-      if(restoreFocus)period.focus({preventScroll:true});
-    }
-    section.querySelectorAll('[data-step]').forEach(button=>on(button,'click',()=>{
-      const value=get(),date=new Date(Date.UTC(value.year,value.month+Number(button.dataset.step),1));
-      close();set({year:date.getUTCFullYear(),month:date.getUTCMonth()});
-    }));
-    on(period,'click',()=>isOpen()?close(true):open());
-    section.querySelectorAll('[data-year]').forEach(button=>on(button,'click',()=>{year+=Number(button.dataset.year);render();if(button.disabled)yearSelect.focus({preventScroll:true});}));
-    on(yearSelect,'change',event=>{year=Number(event.target.value);yearSelect.focus({preventScroll:true});render();});
-    on(q('.ke-picker-months'),'click',event=>{
-      const choice=event.target.closest('[data-pick]');if(!choice||choice.disabled)return;
-      close(true);set({year,month:Number(choice.dataset.pick)});
-    });
-    on(q('.ke-picker-months'),'keydown',event=>{
-      const choice=event.target.closest('[data-pick]');if(!choice)return;
-      const buttons=[...panel.querySelectorAll('[data-pick]')],index=Number(choice.dataset.pick);
-      const step={ArrowRight:1,ArrowLeft:-1,ArrowDown:4,ArrowUp:-4}[event.key];
-      let next=event.key==='Home'?0:event.key==='End'?11:step===undefined?null:index+step;
-      if(next===null)return;event.preventDefault();
-      while(next>=0&&next<12&&buttons[next].disabled)next+=event.key==='End'?-1:step||1;
-      buttons[next]?.focus({preventScroll:true});
-    });
-    on(panel,'focusout',event=>{if(!panel.contains(event.relatedTarget)&&event.relatedTarget!==period)close();});
-    const nav={sync,close,isOpen,period,owns:element=>panel.contains(element)||period.contains(element)};
-    pickers.push(nav);return nav;
-  }
-  const monthlyNav=monthNav($('.ke-range'),{get:()=>rangeMonth,set:browseMonth});
-  function openLocation(id) {
-    root.dataset.moving='true';closeRegionMenu();resetPlace();const targetRegion=regionOf(id)?.id||activeRegion,sameRegion=targetRegion===activeRegion&&view!=='world';if(!sameRegion)regionRestScale=regionCamera(targetRegion).scale;activeRegion=targetRegion;activeLocation=id;view='location';pointer={x:0,y:0};drift={x:0,y:0};
-    showMenu();if(charterView==='month'&&fitMonth()){paintAvailability();placeBoat();}
-    updateChrome();const to=locationCamera(sameRegion);const from={...camera};camera=to;draw();updateMarkers();camera=from;draw();fly(to,1500);$('[data-menu-back]')?.focus({preventScroll:true});
-  }
-  function closeLocation() {
-    if(lookup[activeRegion].members.length===1)return exitWorld();
-    root.dataset.moving='true';const previous=activeLocation;resetPlace();activeLocation=null;view='region';
-    if(charterView==='month'&&fitMonth()){paintAvailability();placeBoat();}
-    updateChrome();const to=regionCamera(activeRegion);const from={...camera};camera=to;draw();updateMarkers();camera=from;draw();fly(to,1150);
-    markers.find(m=>m.point.id===previous)?.button.focus({preventScroll:true});
-  }
-  on($('[data-action=world]'),'click',exitWorld);
+  // Period row: the arrows step the month; "Calendar" opens the day calendar under it (closed by default, a detail tool).
+  root.querySelectorAll('.ke-range [data-step]').forEach(button=>on(button,'click',()=>{
+    const date=new Date(Date.UTC(rangeMonth.year,rangeMonth.month+Number(button.dataset.step),1));browseMonth({year:date.getUTCFullYear(),month:date.getUTCMonth()});
+  }));
+  on(calToggle,'click',()=>{calendarOpen=!calendarOpen;renderCalendar();});
+  // The strip: "All dates" or one month. The map keeps its view (rule 8); the boat, region words and list follow the month (I).
+  on(whenList,'click',event=>{
+    const chip=event.target.closest('[data-when]');if(!chip)return;event.stopPropagation();
+    const [year,month]=chip.dataset.when.split('-').map(Number);range={from:null,to:null};browseMonth({year,month});
+    status.textContent=`${monthName(rangeMonth)}: ${regionsOpenLine()}`;
+  });
+  const regionsOpenLine=()=>{const open=regions.filter(r=>regionState(r).open).map(r=>r.name);return open.length?`available in ${open.join(', ')}`:'nothing available';};
+  on($('[data-action=world]'),'click',goWorld);
+  on(window,'popstate',event=>{
+    const state=event.state||{};
+    if(state.keSheet&&isPhone())setSheet('open');else if(root.dataset.schedule==='open')setSheet(view==='region'?'half':'closed');
+    if(afterPop){const then=afterPop;afterPop=null;then();return;}
+    const id=state.keRegion&&lookup[state.keRegion]?state.keRegion:hashRegion();
+    if(id)enterRegion(id,true);else exitWorld();
+  });
   on(regionToggle,'click',()=>regionToggle.getAttribute('aria-expanded')==='true'?closeRegionMenu(true):openRegionMenu());
   regionOptions.forEach(option=>on(option,'click',()=>{
     const id=option.dataset.regionOption;closeRegionMenu();
-    if(id===activeRegion&&view==='region'){regionToggle.focus({preventScroll:true});return;}
+    if(id===activeRegion){regionToggle.focus({preventScroll:true});return;}
     enterRegion(id);
   }));
   on(regionMenu,'keydown',event=>{
@@ -1052,58 +1639,85 @@ async function mountCharterMap(root,options={}) {
     regionOptions[(target+regionOptions.length)%regionOptions.length].focus({preventScroll:true});
   });
   on($('.ke-region-menu'),'focusout',event=>{if(!event.currentTarget.contains(event.relatedTarget))closeRegionMenu();});
-  // Capture phase: map pins stop click propagation, and choosing a pin must still dismiss the menu.
-  on(root,'click',event=>{if(!event.target.closest('.ke-region-menu'))closeRegionMenu();pickers.forEach(nav=>{if(!nav.owns(event.target))nav.close();});},{capture:true});
-  root.querySelectorAll('.ke-region-list [data-region]').forEach(button=>on(button,'click',()=>enterRegion(button.dataset.region)));
-  root.querySelectorAll('[data-destination]').forEach(button=>on(button,'click',()=>{
-    // Loop the open region's destinations only, never jump to another region.
-    if(!activeLocation)return;const members=lookup[activeRegion].members,index=members.indexOf(activeLocation),step=button.dataset.destination==='next'?1:-1;
-    openLocation(members[(index+step+members.length)%members.length]);
-  }));
-  // One handler for the menu's links: back, route stops, region names, next month, clear dates.
+  // A tap outside the open region menu only closes it: the tap is swallowed, so nothing underneath opens (E). The press
+  // is caught at pointerdown, before focus leaves the menu and closes it.
+  let swallow=0;
+  on(document,"pointerdown",event=>{swallow=regionToggle.getAttribute("aria-expanded")==="true"&&!event.target.closest?.(".ke-region-menu")?Date.now():0;if(swallow)closeRegionMenu();},{capture:true});
+  on(document,"click",event=>{if(Date.now()-swallow>1000)return;swallow=0;event.preventDefault();event.stopPropagation();},{capture:true});
+  // Capture phase: a click anywhere else dismisses the switcher and the island note before its own handler runs.
+  on(root,'click',event=>{if(!event.target.closest('.ke-region-menu'))closeRegionMenu();
+    if(event.target.closest('[data-clear-filters]')&&!menu.contains(event.target)){filters={booking:null,length:null};renderMenu();}},{capture:true});
+  // One handler for the menu's links: region names, next month, clear dates.
+  const scheduleList=$('.ke-schedule-list'),visitsOf=event=>event.target.closest?.('[data-visits]')?.dataset.visits.split(' ').filter(Boolean)||null;
+  on(scheduleList,'pointerover',event=>highlightVisits(visitsOf(event)));
+  on(scheduleList,'focusin',event=>highlightVisits(visitsOf(event)));
+  on(scheduleList,'pointerleave',event=>{if(event.pointerType!=='touch')highlightVisits(null);});
+  const setView=next=>{if(charterView===next)return;charterView=next;pickedDay=null;if(next==='all')range={from:null,to:null};else fitMonth();refreshMenu();};
+  // Filters, the booked toggle and the view never move the map or change the month (rule 8); only the list re-renders.
+  const relist=()=>{pickedDay=null;renderMenu();};
   on(menu,'click',event=>{
-    const el=event.target.closest('[data-menu-back],[data-go-location],[data-go-region],[data-find-month],[data-clear-range]');if(!el)return;
-    if('menuBack' in el.dataset)return exitWorld();
-    if(el.dataset.goLocation){if(el.dataset.goLocation!==activeLocation)openLocation(el.dataset.goLocation);return;}
-    if(el.dataset.goRegion){if(!(view==='region'&&activeRegion===el.dataset.goRegion))enterRegion(el.dataset.goRegion);return;}
-    if(el.dataset.findMonth){const [year,month]=el.dataset.findMonth.split('-').map(Number);closePickers();browseMonth({year,month});monthlyNav.period.focus({preventScroll:true});return;}
-    if('clearRange' in el.dataset)setRange(null);
+    const el=event.target.closest('[data-place-back],[data-go-region],[data-find-month],[data-clear-range],[data-charter-view],[data-show-month],[data-filter],[data-clear-filters],[data-toggle-booked],[data-filters-toggle]');if(!el)return;
+    const d=el.dataset;
+    if('placeBack' in d){const back=noteFor?.button;closeNote();back?.focus({preventScroll:true});return;}
+    if(d.goRegion){enterRegion(d.goRegion);return;}
+    if(d.findMonth){const [year,month]=d.findMonth.split('-').map(Number);browseMonth({year,month});$('.ke-range [data-step="1"]').focus({preventScroll:true});return;}
+    if('clearRange' in d){setRange(null);return;}
+    if(d.charterView){setView(d.charterView);return;}
+    if('showMonth' in d){setView('month');$('.ke-schedule-scroll').scrollTop=0;return;}
+    if(d.filter){filters={...filters,[d.filter]:filters[d.filter]===d.value?null:d.value};relist();return;}
+    if('clearFilters' in d){filters={booking:null,length:null};relist();return;}
+    if('toggleBooked' in d){showBooked=!showBooked;root.toggleAttribute('data-show-booked',showBooked);relist();$('[data-toggle-booked]')?.focus({preventScroll:true});return;}
+    if('filtersToggle' in d){const open=el.getAttribute('aria-expanded')!=='true';el.setAttribute('aria-expanded',String(open));$('.ke-availability-controls').toggleAttribute('data-filters-open',open);}
   });
-  root.querySelectorAll('[data-charter-view]').forEach(button=>on(button,'click',()=>{
-    if(charterView===button.dataset.charterView)return;
-    charterView=button.dataset.charterView;pickedDay=null;closePickers();if(charterView==='month')fitMonth();refreshMenu();
-  }));
   // Tapping a green day lights up the charter(s) sailing that day; tapping it again lets go.
+  // Airbnb-style range: the first tap is the first day, a later tap at least the minimum stay away is the last day (the list and
+  // the enquiry then carry those dates), any other tap starts again from that day.
+  // A last day the tap accepts: at least the place's minimum stay after the first day. The hover preview asks the same question.
+  const endsStay=key=>Boolean(pickedDay&&!range.from&&key>pickedDay&&(Date.parse(key)-Date.parse(pickedDay))/864e5>=minStay());
   on($('.ke-range-grid'),'click',event=>{
-    const day=event.target.closest('[data-day]');if(!day)return;
-    // First tap = departure (shows its charter or a note); a later second tap = return, which sets the dates like the quick box.
-    // A tap after a range is set starts again from that day.
-    const key=day.dataset.day;
-    if(pickedDay&&!range.from&&key>pickedDay)setRange(pickedDay,key,true,true);
-    else{if(range.from)setRange(null,null,false,true);pickedDay=pickedDay===key?null:key;renderMenu();}
+    const day=event.target.closest('[data-day]');if(!day)return;const key=day.dataset.day;
+    if(endsStay(key))setRange(pickedDay,key,true,true);
+    else if(pickedDay&&!range.from&&key>pickedDay){renderMenu();status.textContent=`Minimum stay: ${minStay()} nights`;}
+    else{if(range.from)range={from:null,to:null};pickedDay=pickedDay===key?null:key;renderMenu();}
     $('.ke-range-grid').querySelector(`[data-day="${key}"]`)?.focus({preventScroll:true});
-    // No auto-scroll: the calendar must stay put between the departure and return taps.
   });
-  // Menu calendar: after a first tap, hovering a later day previews the stay.
+  // After a departure tap, hovering a day the tap would accept previews the stay with the band the picked dates will wear;
+  // a day short of the minimum stay shows only the first day (2 Dec: the preview drew stays a tap refuses).
   on($('.ke-range-grid'),'pointerover',event=>{
-    const day=event.target.closest('[data-day]'),to=pickedDay&&!range.from&&day&&day.dataset.day>pickedDay?day.dataset.day:null;
-    $('.ke-range-grid').querySelectorAll('[data-day]').forEach(cell=>{const key=cell.dataset.day;
-      cell.classList.toggle('is-preview',Boolean(to&&key>pickedDay&&key<to));cell.classList.toggle('is-preview-end',key===to);});
+    if(!pickedDay||range.from)return;const key=event.target.closest('[data-day]')?.dataset.day;
+    paintBand($('.ke-range-grid'),...(key&&endsStay(key)?[pickedDay,key]:selection));
   });
-  on($('.ke-range-grid'),'pointerleave',()=>$('.ke-range-grid').querySelectorAll('.is-preview,.is-preview-end').forEach(cell=>cell.classList.remove('is-preview','is-preview-end')));
-  // Quick dates: while a departure is picked, hovering a later day previews the stay.
+  on($('.ke-range-grid'),'pointerleave',()=>paintBand($('.ke-range-grid'),...selection));
   root.querySelectorAll('.ke-quick-grid').forEach(grid=>{
     on(grid,'pointerover',event=>{
       const day=event.target.closest('[data-day]'),to=draft.from&&!draft.to&&day&&!day.disabled&&day.dataset.day>draft.from?day.dataset.day:null;
-      root.querySelectorAll('.ke-quick-grid [data-day]').forEach(cell=>{
-        const key=cell.dataset.day;
-        cell.classList.toggle('is-preview',Boolean(to&&key>draft.from&&key<to));
-        cell.classList.toggle('is-preview-end',key===to);
-      });
+      if(to)root.querySelectorAll('.ke-quick-grid').forEach(g=>paintBand(g,draft.from,to));
     });
-    on(grid,'pointerleave',()=>root.querySelectorAll('.ke-quick-grid .is-preview,.ke-quick-grid .is-preview-end').forEach(cell=>cell.classList.remove('is-preview','is-preview-end')));
+    on(grid,'pointerleave',()=>root.querySelectorAll('.ke-quick-grid').forEach(g=>paintBand(g,draft.from,draft.to||draft.from)));
   });
-  on($('.ke-schedule-bar'),'click',()=>setSheet(root.dataset.schedule!=='open'));
+  on($('.ke-schedule-bar'),'click',()=>snapSheet(root.dataset.schedule==='half'?'open':'half'));
+  on($('.ke-peek-next'),'click',()=>openSheet());
+  // The sheet follows the finger 1:1 between its snap points (rubber band past either end); on release it settles on the snap
+  // point nearest where the flick would carry it (Apple's projection), with the iOS sheet curve. The list scrolls instead when
+  // the sheet is fully open and the finger goes up, or the list is not at its top.
+  let swipe=null;
+  const sheetY=()=>new DOMMatrix(getComputedStyle(menu).transform).m42;
+  on(menu,'touchstart',event=>{if(!isPhone())return;
+    swipe={y0:event.touches[0].clientY,head:Boolean(event.target.closest('.ke-sheet-head')),atTop:$('.ke-schedule-scroll').scrollTop<=0,state:root.dataset.schedule,base:sheetY(),moving:false,trail:[]};},{passive:true});
+  on(menu,'touchmove',event=>{if(!swipe)return;const y=event.touches[0].clientY,dy=y-swipe.y0;
+    if(!swipe.moving){if(Math.abs(dy)<6)return;
+      if(!swipe.head&&swipe.state==='open'&&(dy<0||!swipe.atTop)){swipe=null;return;}
+      swipe.moving=true;swipe.y0=y;menu.style.transition='none';}
+    event.preventDefault();
+    const max=menu.offsetHeight-$('.ke-sheet-head').offsetHeight,raw=swipe.base+y-swipe.y0,over=raw<0?raw:raw>max?raw-max:0;
+    menu.style.transform=`translateY(${raw-over+rubberBand(over,menu.offsetHeight)}px)`;
+    swipe.trail=[...swipe.trail,{t:event.timeStamp,y}].filter(p=>event.timeStamp-p.t<100);},{passive:false});
+  on(menu,'touchend',()=>{const s=swipe;swipe=null;if(!s?.moving)return;
+    const t=s.trail,v=t.length>1?(t.at(-1).y-t[0].y)/Math.max(1,t.at(-1).t-t[0].t):0,landing=sheetY()+flingDistance(v,.99),h=menu.offsetHeight;
+    const snaps={open:0,half:h-halfSheet(),closed:h-$('.ke-sheet-head').offsetHeight};
+    const next=Object.keys(snaps).sort((a,b)=>Math.abs(snaps[a]-landing)-Math.abs(snaps[b]-landing))[0];
+    menu.style.transition='';menu.style.transform='';snapSheet(next);});
+  on(menu,'touchcancel',()=>{swipe=null;menu.style.transition='';menu.style.transform='';});
   // Quick dates (collapsed sidebar): presets plus two months, edited as a draft and applied in one go, like Meta Business Suite.
   const quick=$('.ke-quick'),quickTrigger=$('.ke-quick-trigger'),quickPop=$('.ke-quick-pop');
   let draft={from:null,to:null},quickMonth=null,quickPreset='';
@@ -1122,9 +1736,9 @@ async function mountCharterMap(root,options={}) {
     root.querySelectorAll('.ke-quick-month').forEach((box,i)=>{
       const at=plusMonth(quickMonth,i);
       box.querySelector('b').textContent=`${MONTHS_LONG[at.month]} ${at.year}`;
-      box.querySelector('.ke-quick-grid').innerHTML=dateGrid(rangeCells(at.year,at.month,trips,today,dayInfo),today,draft);
+      const grid=box.querySelector('.ke-quick-grid');grid.innerHTML=dateGrid(rangeCells(at.year,at.month,trips,today,calInfo()),today);paintBand(grid,draft.from,draft.to||draft.from);
     });
-    $('[data-quick-span]').textContent=draft.from?(draft.to&&draft.to!==draft.from?`${shortDate(draft.from,draft.from.slice(0,4)!==draft.to.slice(0,4))} – ${shortDate(draft.to)}`:shortDate(draft.from)):'';
+    $('[data-quick-span]').textContent=draft.from?datesLabel(draft.from,draft.to||draft.from):'';
     $('[data-quick-step="-1"]').disabled=monthIndex(quickMonth)<=monthIndex(bounds.min);
     $('[data-quick-step="1"]').disabled=monthIndex(plusMonth(quickMonth,1))>=monthIndex(bounds.max);
   }
@@ -1166,9 +1780,7 @@ async function mountCharterMap(root,options={}) {
   function setSidebar(open,focus=true) {
     root.dataset.sidebar=open?'open':'collapsed';
     $('.ke-collapse').setAttribute('aria-expanded',String(open));$('.ke-expand').hidden=open;$('.ke-quick').hidden=open;if(open)closeQuick();else syncQuickTrigger();menu.inert=!open;
-    if(view==='world')fly(worldCamera(),900);
-    else if(view==='region'){const to=regionCamera(activeRegion);regionRestScale=to.scale;fly(to,900);}
-    setTimeout(placeLabels,950);
+    lim=null;free=false;fly(homeCamera(),900);
     if(focus)(open?$('.ke-collapse'):$('.ke-expand')).focus({preventScroll:true});
   }
   root.querySelectorAll('[data-collapse]').forEach(button=>on(button,'click',()=>setSidebar(root.dataset.sidebar==='collapsed')));
@@ -1176,39 +1788,27 @@ async function mountCharterMap(root,options={}) {
     if(event.key!=='Escape')return;
     if(!quickPop.hidden){closeQuick(true);return;}
     if(regionToggle.getAttribute('aria-expanded')==='true'){closeRegionMenu(true);return;}
-    const picking=pickers.find(nav=>nav.isOpen());if(picking){picking.close(true);return;}
-    if(root.dataset.schedule==='open'){setSheet(false);$('.ke-schedule-bar').focus({preventScroll:true});return;}
-    if(view==='location')closeLocation();else if(view==='region')exitWorld();
+    if(noteFor){const back=noteFor.button;closeNote();back.focus({preventScroll:true});return;}
+    if(isPhone()&&root.dataset.schedule==='open'){closeSheet();return;}
+    goWorld();
   });
-  on(stage,'pointermove',event=>{
-    if(calibrate||reduced.matches||event.pointerType==='touch')return;
-    const r=stage.getBoundingClientRect();
-    pointer=view==='location'?{x:0,y:0}:{x:-(event.clientX-r.left-r.width/2)/r.width*14,y:-(event.clientY-r.top-r.height/2)/r.height*10};schedule();
-  });
-  on(stage,'pointerleave',()=>{pointer={x:0,y:0};schedule();});
-  on(stage,'click',event=>{
-    if(calibrate||event.target.closest('button,a,.ke-region-menu'))return;
-    if(root.dataset.schedule==='open')return setSheet(false);
-    if(view==='location')closeLocation();else if(view==='region')exitWorld();
-  });
-  on(reduced,'change',()=>{if(reduced.matches){pointer={x:0,y:0};drift={x:0,y:0};if(flight){camera=flight.to;flight=null;}root.dataset.moving='false';draw();placeLabels();}});
+  on(reduced,'change',()=>{if(reduced.matches){fling=null;if(flight){camera=flight.to;flight=null;}root.dataset.moving='false';draw();rest();}});
   const observer=new ResizeObserver(()=>{
     syncHeaderInset();
     // Phones have no collapsed state; the bottom sheet replaces it.
     if(stage.clientWidth<=767&&root.dataset.sidebar==='collapsed'){root.dataset.sidebar='open';$('.ke-expand').hidden=true;$('.ke-quick').hidden=true;closeQuick();$('.ke-collapse').setAttribute('aria-expanded','true');menu.inert=false;}
-    setSheet(root.dataset.schedule==='open');
+    setSheet(root.dataset.schedule||'closed');
     if(!markers.length)return;
-    flight=null;root.dataset.moving='false';map.setAttribute('viewBox',`0 0 ${stage.clientWidth} ${stage.clientHeight}`);
-    if(view==='region'){camera=regionCamera(activeRegion);regionRestScale=camera.scale;}
-    else if(view==='location'){regionRestScale=regionCamera(activeRegion).scale;camera=centeredCamera(mapPoint(lookup[activeLocation]),regionRestScale*1.24,viewport(true));}
-    else camera=worldCamera();
-    draw();placeLabels();
+    flight=null;fling=null;lim=null;root.dataset.moving='false';map.setAttribute('viewBox',`0 0 ${stage.clientWidth} ${stage.clientHeight}`);
+    // A map the visitor moved keeps its framing (the phone URL bar resizes the page on every scroll); otherwise it reframes.
+    camera=free?clampCamera(camera,pane(),limits()):homeCamera();
+    draw();rest();
   });observer.observe(stage);
   const siteHeader=document.querySelector(options.headerSelector||'.header');if(siteHeader)observer.observe(siteHeader);
   const api={destroy(){disposed=true;abort.abort();observer.disconnect();cancelAnimationFrame(frame);markers.forEach(marker=>clearTimeout(marker.exitTimer));root.getAnimations({subtree:true}).forEach(a=>a.cancel());delete root.keMap;},
-    getState:()=>({view,activeRegion,activeLocation,range:{...range},month:{...rangeMonth},mode:charterView,camera:{...camera},viewport:viewport(view==='location')}),enterRegion,openLocation,exitWorld,setRange};
+    browseMonth,getState:()=>({view,activeRegion,range:{...range},month:{...rangeMonth},mode:charterView,camera:{...camera},viewport:viewport(),pane:pane(),limits:limits()}),enterRegion,exitWorld,setRange};
   root.keMap=api;
-  // Focus rings only for keyboard users: focus moved by script after a click (e.g. to "All regions") stays unringed.
+  // Focus rings only for keyboard users: focus moved by script after a click (e.g. to "Indonesia") stays unringed.
   on(document,'keydown',event=>{if(event.key==='Tab'||root.contains(event.target))root.dataset.input='key';},{capture:true});
   on(document,'pointerdown',()=>{root.dataset.input='pointer';},{capture:true});
   try{
@@ -1222,22 +1822,27 @@ async function mountCharterMap(root,options={}) {
     addGlow();
     if(disposed)return api;
     map.setAttribute('viewBox',`0 0 ${stage.clientWidth} ${stage.clientHeight}`);
-    regions.forEach(p=>addMarker(p,true));locations.forEach(p=>addMarker(p,false));
-    root.dataset.sidebar='open';setSheet(false);fitMonth();paintAvailability();placeBoat();
+    regions.forEach(p=>addMarker(p,true));[...locations,...portPins].forEach(p=>addMarker(p,false));
+    root.dataset.sidebar='open';setSheet('closed');fitMonth();placeBoat();
+    // A reload keeps history.state and the hash. The entry becomes Indonesia, and a region in the hash is entered on top of
+    // it, so Back from a shared or reloaded region link still lands on Indonesia.
+    const startRegion=hashRegion();
+    if(history.state?.keRegion||history.state?.keSheet||startRegion)history.replaceState({...history.state,keRegion:null,keSheet:false},'',urlFor(null));
     syncHeaderInset();camera=worldCamera();draw();updateMarkers();updateChrome();
+    if(startRegion){enterRegion(startRegion);if(flight){camera=flight.to;flight=null;root.dataset.moving='false';draw();rest();}}
     if(!reduced.matches){
       reveal(intro,120);reveal(map,150);markers.filter(m=>m.isRegion).forEach((m,i)=>reveal(m.anchor,300+i*100));
     }
     await document.fonts.ready;
     if(disposed)return api;
     // Header text metrics settle with web fonts; reframe the untouched overview once.
-    if(!disposed){syncHeaderInset();if(view==='world'&&!flight){camera=worldCamera();draw();}placeLabels();planBoat();}
+    if(!disposed){syncHeaderInset();lim=null;if(view==='world'&&!flight){camera=worldCamera();draw();}rest();}
     root.dataset.ready='true';
     if(calibrate)startCalibration();
   }catch(error){
     if(error.name!=='AbortError'){
       root.dataset.error=error.message;console.error('[Kudanil map]',error);
-      intro.innerHTML='<h1>Your next voyage.</h1><p>The map could not be loaded. <a href="https://www.kudanil.com/schedule-rates">Browse charter schedules</a>.</p>';
+      intro.innerHTML='<h1>Your next voyage.</h1><p>The map could not be loaded. <a href="https://www.kudanil.com/schedule-rates">Browse the trip schedule</a>.</p>';
       intro.style.pointerEvents='auto';status.textContent='Map unavailable. The schedule link is still available.';
     }
   }
@@ -1275,24 +1880,14 @@ async function mountCharterMap(root,options={}) {
 window.KudanilCharterMap={mount:mountCharterMap,regions:REGIONS};
 const text=(node,selector)=>node.querySelector(selector)?.textContent?.trim()||'';
 const attr=(node,name)=>node.getAttribute(name)||'';
-// Webflow prints dates in the binding's format; read the calendar day as written, never shifted by the visitor's timezone.
-const iso=value=>{
-  if(!value)return '';
-  const plain=String(value).trim().match(/^(\d{4}-\d{2}-\d{2})/);
-  if(plain)return plain[1];
-  const date=new Date(value);
-  if(Number.isNaN(date.valueOf()))return '';
-  return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
-};
-// CMS "Trip statuses": Available For Charter / Available For Cabin Booking / Booked.
-const status=value=>/booked/i.test(value)?'booked':/tentative/i.test(value)?'tentative':/available/i.test(value)?'available':'unavailable';
-const dateLabel=(start,end)=>{
-  const f=(key,year)=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',...(year?{year:'numeric'}:{}),timeZone:'UTC'}).format(new Date(`${key}T00:00:00Z`));
-  return start&&end?`${f(start,start.slice(0,4)!==end.slice(0,4))} – ${f(end,true)}`:'';
-};
-const UNTAGGED=[['kaimana',/kaimana/i],['kupang',/kupang/i],['alor',/\balor\b/i],['wetar',/wetar/i],['romang-island',/romang/i],
-  ['damar-island',/damar/i],['serua-island',/serua/i],['manuk-island',/manuk/i],['watubela',/watubela/i]];
 const slug=value=>String(value||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+// One CMS list item as a plain row; tripsFromRows/voyagesFromRows (map-model.mjs) turn rows into trips, shared with the local fixture.
+const rowOf=node=>({id:attr(node,'data-ke-id'),from:text(node,'[data-ke-field="from"]'),to:text(node,'[data-ke-field="to"]'),
+  status:text(node,'[data-ke-field="status"]'),type:text(node,'[data-ke-field="type"]'),nights:text(node,'[data-ke-field="nights"]'),
+  route:text(node,'[data-ke-field="route"]'),stops:text(node,'[data-ke-field="stops"]'),activity:text(node,'[data-ke-field="activity"]'),
+  img:attr(node.querySelector('[data-ke-field="cover"]'),'src'),
+  locations:[...node.querySelectorAll('[data-ke-trip-location]')].map(location=>attr(location,'data-ke-id')||slug(location.textContent))});
+const rows=scope=>[...scope.querySelectorAll('[data-ke-trip]')].map(rowOf);
 
 function readLocations(scope=document){
   return [...scope.querySelectorAll('[data-ke-location]')].map(node=>({
@@ -1305,43 +1900,21 @@ function readLocations(scope=document){
   })).filter(item=>item.id&&item.name&&Number.isFinite(item.x)&&Number.isFinite(item.y));
 }
 
-function readTrips(scope=document){
-  return [...scope.querySelectorAll('[data-ke-trip]')].map(node=>{
-    const route=text(node,'[data-ke-field="route"]');
-    const start=iso(text(node,'[data-ke-field="from"]'));
-    const end=iso(text(node,'[data-ke-field="to"]'));
-    const stops=text(node,'[data-ke-field="stops"]');
-    let locations=[...node.querySelectorAll('[data-ke-trip-location]')]
-      .map(location=>attr(location,'data-ke-id')||slug(location.textContent)).filter(Boolean);
-    // Mentawai trips are rarely tagged in the CMS; their route/stops always name Padang or the Mentawais.
-    if(!locations.length&&/padang|mentawai/i.test(`${route} ${stops}`))locations=['mentawai'];
-    // shortcut: the CMS has no Kaimana or Forgotten Islands locations yet, so trips naming them get the pin; drop once Mariza can tag them.
-    if(locations.length)for(const [id,pattern] of UNTAGGED)if(pattern.test(`${route} ${stops}`)&&!locations.includes(id))locations.push(id);
-    return {
-      id:attr(node,'data-ke-id'),start,end,
-      dates:dateLabel(start,end),
-      status:status(text(node,'[data-ke-field="status"]')),
-      type:/cabin/i.test(text(node,'[data-ke-field="type"]'))?'cabin':'exclusive',
-      nights:Number(text(node,'[data-ke-field="nights"]'))||0,
-      img:attr(node.querySelector('[data-ke-field="cover"]'),'src'),
-      route,stops,activity:text(node,'[data-ke-field="activity"]'),locations
-    };
-  }).filter(item=>item.start&&item.end&&item.end>=item.start&&item.route&&item.locations.length);
-}
-
+const readTrips=(scope=document)=>tripsFromRows(rows(scope));
 // Every trip, any status and with or without map destinations, for the boat marker's position.
-function readVoyages(scope=document){
-  return [...scope.querySelectorAll('[data-ke-trip]')].map(node=>({
-    start:iso(text(node,'[data-ke-field="from"]')),end:iso(text(node,'[data-ke-field="to"]')),route:text(node,'[data-ke-field="route"]'),
-    status:status(text(node,'[data-ke-field="status"]'))
-  })).filter(item=>item.start&&item.end&&item.route);
-}
+const readVoyages=(scope=document)=>voyagesFromRows(rows(scope));
 
 // Dry dock periods: hidden Collection List on the "Dry Dock" collection, item [data-ke-drydock] with from/to fields.
 function readDrydocks(scope=document){
-  return [...scope.querySelectorAll('[data-ke-drydock]')].map(node=>({start:iso(text(node,'[data-ke-field="from"]')),end:iso(text(node,'[data-ke-field="to"]'))}))
+  return [...scope.querySelectorAll('[data-ke-drydock]')].map(node=>({start:cmsDate(text(node,'[data-ke-field="from"]')),end:cmsDate(text(node,'[data-ke-field="to"]'))}))
     .filter(item=>item.start&&item.end&&item.end>=item.start);
 }
+
+// Boat movements (proposed collection, KNOWLEDGE/cms.md): hidden Collection List, item [data-ke-movement]. None on the page = [].
+const readMovements=(scope=document)=>movementsFromRows([...scope.querySelectorAll('[data-ke-movement]')].map(node=>({
+  type:text(node,'[data-ke-field="type"]'),fromPlace:text(node,'[data-ke-field="from-place"]'),toPlace:text(node,'[data-ke-field="to-place"]'),
+  from:text(node,'[data-ke-field="from"]'),to:text(node,'[data-ke-field="to"]'),
+  place:(p=>p?attr(p,'data-ke-id')||slug(p.textContent):'')(node.querySelector('[data-ke-movement-place]'))})));
 
 // Region membership now lives in the component (four regions matching /bespoke-expeditions), not in the CMS
 // `region-id` field, which still holds the retired two-region ids. The mount fills in destinations the CMS lacks
@@ -1356,7 +1929,7 @@ function mountKudanilFromWebflow({root=document.querySelector('[data-ke-map-root
   if(typeof mount!=='function')throw new Error('Kudanil map bundle is not loaded.');
   const scope=root.closest('[data-barba="container"]')||document,locations=readLocations(scope);
   // Destinations come from the component unless the page also renders the Charter Locations list.
-  return mount(root,{...(locations.length?{locations}:{}),trips:readTrips(scope),voyages:readVoyages(scope),drydocks:readDrydocks(scope),regions:regionsFromLocations(),mapUrl,cloudUrl,contactUrl:'/contact',embedded:true});
+  return mount(root,{...(locations.length?{locations}:{}),trips:readTrips(scope),voyages:readVoyages(scope),movements:readMovements(scope),drydocks:readDrydocks(scope),regions:regionsFromLocations(),mapUrl,cloudUrl,contactUrl:'/contact',embedded:true});
 }
 
 // Mount on direct load and after each Barba page transition; tear down before leaving so listeners do not leak.
@@ -1372,7 +1945,7 @@ function bootKudanilWebflow(){
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
 }
 
-window.KudanilWebflowAdapter={mount:mountKudanilFromWebflow,boot:bootKudanilWebflow,readLocations,readTrips,readVoyages,readDrydocks,regionsFromLocations};
+window.KudanilWebflowAdapter={mount:mountKudanilFromWebflow,boot:bootKudanilWebflow,readLocations,readTrips,readVoyages,readMovements,readDrydocks,regionsFromLocations};
 
 bootKudanilWebflow();
 })();
