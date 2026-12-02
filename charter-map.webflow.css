@@ -1,3 +1,6 @@
+
+
+
 /* Kudanil schedule map. Design system: revisions/2026-11-23-owners-investors/DESIGN-PLAN.md and KNOWLEDGE/design-system.md.
    --u is kudanil.com's fluid rem (10px from 1920 up, 430 canvas on phones), scoped so the component scales like the site. */
 .ke{--u:clamp(6.8px,.5208333vw,10px);
@@ -80,12 +83,15 @@
 .ke-glow{transition:opacity .24s var(--ease-out),visibility 0s}.ke-glow[data-off]{visibility:hidden;transition:opacity .2s ease-out,visibility 0s .2s}
 .ke-geo{position:absolute;inset:0;z-index:var(--layer-map);pointer-events:none}
 .ke-geo-label{position:absolute;left:0;top:0;translate:-50% -50%;color:rgba(132,104,69,.75);font:500 11px/1 var(--micro);letter-spacing:.22em;white-space:nowrap}
-.ke-geo-label[data-hidden]{visibility:hidden}
+.ke-geo-label{transition:opacity .22s var(--ease-out),visibility 0s}.ke-geo-label[data-hidden]{opacity:0;visibility:hidden;transition:opacity .15s var(--ease-out),visibility 0s .15s}
 
 /* ---- Markers. Positioned with the `translate` property, so no :active/:hover `transform` can move a name (23 Nov bug). ---- */
 .ke-markers{position:absolute;inset:0;z-index:var(--layer-markers);pointer-events:none}
-.ke-anchor{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;transition:opacity .2s var(--ease-out)}
-.ke-anchor.is-exiting,.ke-anchor.is-exiting .ke-marker{pointer-events:none}
+/* Declutter by zoom: a pin fades on (260ms) and off (180ms, exits faster) as the zoom passes its threshold; opacity only, so its
+   size never changes on screen (owner image 19). Off pins keep their layout, so names can be planned before they show. */
+.ke-anchor{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;transition:opacity .26s var(--ease-out),visibility 0s}
+.ke-anchor[data-off]{opacity:0;visibility:hidden;transition:opacity .18s var(--ease-out),visibility 0s .18s}
+.ke-anchor[data-off] .ke-marker{pointer-events:none}
 .ke-marker{position:absolute;left:calc(var(--pin)/-2);top:calc(var(--pin)/-2);width:var(--pin);height:var(--pin);padding:0;border:0;background:transparent;pointer-events:auto}
 .ke-marker:not(.ke-region){scale:var(--marker-scale,1)}
 .ke-marker:focus-visible{outline:0}.ke-marker:focus-visible .ke-marker-label,.ke-marker:focus-visible .ke-pin{outline:2px solid var(--navy);outline-offset:3px}
@@ -98,14 +104,14 @@
 .ke-pin svg{position:relative;display:block;width:100%;height:100%}
 .ke-anchor[data-visit] .ke-pin,.ke-marker:focus-visible .ke-pin{color:var(--cream)}
 .ke-anchor[data-visit] .ke-pin::before,.ke-marker:focus-visible .ke-pin::before{clip-path:circle(75% at 50% 50%)}
-.ke-marker-label{position:absolute;display:block;white-space:nowrap;pointer-events:auto;text-align:center}
+.ke-marker-label{position:absolute;display:block;white-space:nowrap;pointer-events:auto;text-align:center;transition:opacity .22s var(--ease-out),visibility 0s}
 .ke-marker[data-label=bottom] .ke-marker-label{left:50%;top:calc(100% + 8px);translate:-50% 0}
 .ke-marker[data-label=top] .ke-marker-label{left:50%;bottom:calc(100% + 8px);translate:-50% 0}
 .ke-marker[data-label=left] .ke-marker-label{right:calc(100% + 8px);top:50%;translate:0 -50%}
 .ke-marker[data-label=right] .ke-marker-label{left:calc(100% + 8px);top:50%;translate:0 -50%}
-.ke-marker[data-label-hidden] .ke-marker-label{display:none}
+.ke .ke-marker[data-label-hidden] .ke-marker-label{opacity:0;visibility:hidden;pointer-events:none;transition:opacity .15s var(--ease-out),visibility 0s .15s}
 /* Region label: the name, and under it what is open in words (all dates, or the month on the strip). */
-.ke-region .ke-marker-label{display:grid;gap:3px;text-align:left;color:var(--navy);font:500 clamp(15px,min(calc(var(--u) * 2.2),2.3vh),22px)/1.15 var(--deck);letter-spacing:.01em;transition:color .2s var(--ease-out)}
+.ke-region .ke-marker-label{display:grid;gap:3px;text-align:left;color:var(--navy);font:500 clamp(15px,min(calc(var(--u) * 2.2),2.3vh),22px)/1.15 var(--deck);letter-spacing:.01em;transition:color .2s var(--ease-out),opacity .22s var(--ease-out),visibility 0s}
 .ke-region[data-label=left] .ke-marker-label{text-align:right}.ke-region:is([data-label=top],[data-label=bottom]) .ke-marker-label{text-align:center}
 .ke .ke-region-words{font:400 var(--fs)/1.2 var(--micro);letter-spacing:0;text-transform:none;color:var(--ink-2)}
 /* A narrow map pane (tablet beside the sidebar, data-narrow) wears the phone names: name only, wrapped; the sidebar says what is open. */
@@ -434,7 +440,6 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
 /* ---- Free map (2 Dec 2026): zoom buttons and "whole view" on desktop, bottom right of the map; phones pinch, so only the
    "whole view" button shows, top right beside the breadcrumb, and only once the map has moved. ---- */
 .ke-intro{transition:opacity .2s var(--ease-out)}.ke[data-free] .ke-intro{opacity:0}
-.ke-anchor[data-culled]{visibility:hidden}.ke-anchor[data-culled] .ke-marker{pointer-events:none}
 .ke-zoom{position:absolute;z-index:var(--layer-chrome);right:calc(var(--side) + var(--sp-5));bottom:var(--sp-5);display:grid;gap:var(--sp-1);transition:right .45s var(--ease)}
 .ke .ke-zoom-btn{display:grid;place-items:center;width:var(--ctl);height:var(--ctl);padding:0;border:var(--hair) solid var(--navy-20);border-radius:var(--r);background:var(--white);color:var(--navy);
   box-shadow:0 2px 8px rgba(0,51,87,.08);transition:background-color var(--dur) var(--ease-out),scale .16s var(--ease-out)}

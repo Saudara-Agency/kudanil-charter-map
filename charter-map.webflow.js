@@ -39,6 +39,41 @@ function zoomAt(camera, at, scale) {
   const p=unproject(at,camera);
   return {scale,x:at.x-p.x*scale,y:at.y-p.y*scale};
 }
+// One continuous camera flight from `from` to `to`; `at(t)` for t in 0..1, `length` grows with distance (drives the duration).
+// Default: van Wijk & Nuij's smooth zoom (the d3.interpolateZoom formulas) about the pane centre: a long hop zooms out, travels,
+// zooms back in. With `anchor` (a screen point: cursor, pinch, zoom buttons) the map point under it stays put while the scale
+// moves evenly in log space; a clamp shift at the end blends in along the way.
+function cameraPath(from, to, pane, anchor=null, rho=1.42) {
+  let length,at;
+  if(anchor){
+    const p=unproject(anchor,from),k=Math.log(to.scale/from.scale),end=zoomAt(from,anchor,to.scale),dx=to.x-end.x,dy=to.y-end.y;
+    length=Math.abs(k)/rho;at=t=>{const s=from.scale*Math.exp(k*t);return {scale:s,x:anchor.x-p.x*s+dx*t,y:anchor.y-p.y*s+dy*t};};
+  }else{
+    const c=paneCenter(pane),u0=unproject(c,from),u1=unproject(c,to),w0=pane.width/from.scale,w1=pane.width/to.scale;
+    const dx=u1.x-u0.x,dy=u1.y-u0.y,d2=dx*dx+dy*dy,r2=rho*rho,cam=(x,y,w)=>{const s=pane.width/w;return {scale:s,x:c.x-x*s,y:c.y-y*s};};
+    if(d2<1e-9){const k=Math.log(w1/w0);length=Math.abs(k)/rho;at=t=>cam(u0.x+dx*t,u0.y+dy*t,w0*Math.exp(k*t));}
+    else{
+      const d1=Math.sqrt(d2),b0=(w1*w1-w0*w0+r2*r2*d2)/(2*w0*r2*d1),b1=(w1*w1-w0*w0-r2*r2*d2)/(2*w1*r2*d1);
+      const r0=Math.log(Math.sqrt(b0*b0+1)-b0),r1=Math.log(Math.sqrt(b1*b1+1)-b1);length=(r1-r0)/rho;
+      at=t=>{const s=t*length,u=w0/(r2*d1)*(Math.cosh(r0)*Math.tanh(rho*s+r0)-Math.sinh(r0));return cam(u0.x+u*dx,u0.y+u*dy,w0*Math.cosh(r0)/Math.cosh(rho*s+r0));};
+    }
+  }
+  return {length,at:t=>t<=0?from:t>=1?to:at(t)};
+}
+const easeInOut=t=>t<.5?4*t*t*t:1-(-2*t+2)**3/2;
+// Declutter by zoom, as data: the smallest scale at which each pin may show. Pins come in rank order ({x,y} map units, `gate` =
+// the zoom a pin waits for anyway); a pin waits for an earlier pin only while that one shows and would overlap it (centres
+// closer than `size` screen px on both axes, i.e. gap * scale < size). So the set of shown pins only grows as the map zooms
+// in: no pin pops out and back while zooming, and no two shown pins overlap at any scale.
+function pinThresholds(pins, size) {
+  const mins=[];
+  pins.forEach((p,i)=>{
+    let min=p.gate||0;
+    for(let j=0;j<i;j++){const gap=Math.max(Math.abs(p.x-pins[j].x),Math.abs(p.y-pins[j].y)),clear=gap?size/gap:Infinity;if(mins[j]<clear)min=Math.max(min,clear);}
+    mins.push(min);
+  });
+  return mins;
+}
 // Where a fling comes to rest (Apple's projection, deceleration .998 per ms): `velocity` in px per ms.
 const flingDistance=(velocity,rate=.998)=>velocity*rate/(1-rate);
 // Zoomed out the map shows the 4 region pins; past `detail` x the smallest zoom it shows destinations (Google Maps declutter).
@@ -791,7 +826,7 @@ async function mountCharterMap(root,options={}) {
   const places={...Object.fromEntries(LOCATIONS.map(p=>[p.name.toLowerCase(),p])),...(options.ports||PORTS),
     ...Object.fromEntries((options.locations||[]).map(p=>[p.name.toLowerCase(),p]))};
   const seaway=seaRouter(options.sea||SEA);
-  let boatLine='',boatShown=null,boatWidth=50,boatPlan=null;
+  let boatLine='',boatShown=null,boatWidth=50,boatPlan=null,boatAt=null;
   const markers=[];
   root.dataset.view=view;
   root.innerHTML=`
@@ -854,7 +889,7 @@ async function mountCharterMap(root,options={}) {
   const stage=$('.ke-stage'),geometry=$('.ke-geometry'),map=$('.ke-map'),menu=$('.ke-schedule');
   const regionToggle=$('.ke-region-toggle'),regionMenu=$('.ke-region-options'),regionOptions=[...root.querySelectorAll('[data-region-option]')];
   const nav=$('.ke-nav'),intro=$('.ke-intro'),status=$('.ke-sr[role=status]'),markersLayer=$('.ke-markers'),whenList=$('.ke-when-list'),calToggle=$('.ke-cal-toggle');
-  const boat=$('.ke-boat');
+  const boat=$('.ke-boat'),geoLayer=$('.ke-geo');
 
   // The map fills the viewport; the site's fixed header floats over it. Its height keeps chrome and camera framing clear of it.
   function headerInset() {
@@ -886,7 +921,11 @@ async function mountCharterMap(root,options={}) {
   // other names, pins, breadcrumb and zoom buttons and NAME_INSET inside the pane (owner image 10; 2 Dec: names piled up beside
   // the 768 sidebar and ran off the phone). The art slides left within its bounds first (Sumatra's tip may crop), then zooms a step.
   function worldCamera() {
-    const p=pane(),art=LAND_BOUNDS,{min}=limits(),names=regionNames(),obstacles=controlBoxes();
+    const p=pane(),art=LAND_BOUNDS,{min}=limits();
+    // Phones (owner, 2 Dec 2026: "the user can zoom in and out" instead of a thin strip): the art fills the pane's height, centred
+    // on the boat (else the eastern regions); Mentawai is a pan away and region names off screen show once panned to.
+    if(isPhone())return clampCamera(centeredCamera(boatShown?mapPoint(boatShown):mapPoint(lookup['banda-spice-island']),min,p),p,limits());
+    const names=regionNames(),obstacles=controlBoxes();
     const leftmost=s=>clampCamera({scale:s,x:p.x-art[0].x*s,y:0},p,{bounds:art,min:s,max:s});
     if(names.length)for(let s=min,i=0;i<24;i++,s*=1.04){
       const cam=leftmost(s),lo=p.x+p.width-art[1].x*s;
@@ -895,14 +934,14 @@ async function mountCharterMap(root,options={}) {
     return leftmost(min);
   }
   // Each region name's box on every side of its pin, measured (fonts, month words and breakpoints change it), as offsets from the
-  // pin's point. Hidden region pins (zoomed in) are shown for the measurement only; nothing paints in between.
+  // pin's point. Faded-out pins keep their layout (opacity + visibility), so they measure too.
   function regionNames() {
     return markers.filter(m=>m.isRegion).map(m=>{
-      const {anchor,button}=m,label=button.querySelector('.ke-marker-label'),hidden=anchor.hidden,side=button.dataset.label;anchor.hidden=false;
+      const {anchor,button}=m,label=button.querySelector('.ke-marker-label'),side=button.dataset.label;
       const o=anchor.getBoundingClientRect(),rel=r=>({l:r.left-o.left,r:r.right-o.left,t:r.top-o.top,b:r.bottom-o.top});
       const pin=rel(button.querySelector('.ke-pin').getBoundingClientRect());
       const sides=['right','left','top','bottom'].map(s=>{button.dataset.label=s;return {side:s,...rel(label.getBoundingClientRect())};});
-      if(side)button.dataset.label=side;else delete button.dataset.label;anchor.hidden=hidden;
+      if(side)button.dataset.label=side;else delete button.dataset.label;
       return {point:mapPoint(m.point),pin,sides};
     });
   }
@@ -928,18 +967,27 @@ async function mountCharterMap(root,options={}) {
     // The art keeps covering the pane: a region at the art's edge (Mentawai) sits off-centre rather than show empty linen.
     return clampCamera(centeredCamera(center,Math.max(fitted.scale*scale,limits().min*DETAIL_ZOOM*1.05),area),pane(),limits());
   }
-  // Declutter by zoom (owner, 2 Dec 2026, like Google Maps): zoomed out the 4 region pins, zoomed in every destination and port;
-  // placeLabels then hides any pin that would sit on another one at that zoom.
-  let level='regions';
+  // Declutter by zoom (owner, 2 Dec 2026, like Google Maps): zoomed out the 4 region pins, zoomed in the destinations and ports.
   // A region view keeps to its own destinations and ports (2 Dec 2026, subtract: neighbours crowded its edges); zoomed in on the
   // Indonesia view every destination shows.
-  const inView=m=>level==='regions'?m.isRegion:!m.isRegion&&(view==='world'||lookup[activeRegion].members.includes(m.point.id)||regionPorts[activeRegion].includes(m.point.id));
+  const candidate=m=>m.isRegion||view==='world'||lookup[activeRegion].members.includes(m.point.id)||regionPorts[activeRegion].includes(m.point.id);
   const geoLabels=[...root.querySelectorAll('.ke-geo-label')].map((el,i)=>({el,point:(options.geoLabels||GEO_LABELS)[i]}));
+  // Each pin may show while the zoom is in [lo, hi) (plan() sets them): region pins below the detail zoom, a destination from the
+  // zoom where it clears every shown neighbour. A pin fades on with 4% to spare and off at the edge itself (hysteresis, no
+  // flicker at a threshold, never an overlap); in a flight it is judged now and FADE_MS ahead, so it is gone before it would
+  // touch a neighbour, and only the pins of the view the flight lands on may fade on (the rest fade off as it starts).
+  const FADE_MS=180;
+  function setOn(m,on){if(m.on===on)return;m.on=on;m.anchor.toggleAttribute('data-off',!on);m.anchor.inert=!on;}
   function draw() {
     // The page title steps back once the visitor moves the map, so names and the boat never sit on it (owner image 16).
     if(root.hasAttribute('data-free')!==free)root.toggleAttribute('data-free',free);
-    const rendered=camera,next=detailLevel(camera.scale,limits().min);
-    if(next!==level&&markers.length){level=next;updateMarkers();}
+    const rendered=camera,s=camera.scale,ahead=flight?flightCamera(performance.now()+FADE_MS).scale:s;
+    // A view flight lands its pins as it settles (within 15% of the final zoom), where the names planned for it fit too.
+    const landing=flight&&!flight.free?flight.to.scale*.85:0;
+    markers.forEach(m=>{
+      const fits=(x,pad)=>x>=m.lo*pad&&x<m.hi/pad;
+      setOn(m,m.on?fits(s,1)&&fits(ahead,1):(!flight||flight.free||m.target)&&s>=landing&&fits(s,1.04)&&fits(ahead,1.04));
+    });
     const transform=`matrix(${rendered.scale} 0 0 ${rendered.scale} ${rendered.x} ${rendered.y})`;
     geometry.setAttribute('transform',transform);
     markers.forEach(marker=>{
@@ -947,10 +995,10 @@ async function mountCharterMap(root,options={}) {
       marker.anchor.style.transform=`translate(${p.x}px,${p.y}px)`;
       marker.anchor.dataset.screenX=p.x.toFixed(3);marker.anchor.dataset.screenY=p.y.toFixed(3);
     });
-    geoLabels.forEach(g=>{const p=project(mapPoint(g.point),rendered);g.el.style.transform=`translate(${p.x}px,${p.y}px)`;});
+    geoLabels.forEach(g=>{const p=project(mapPoint(g.point),rendered);g.el.style.transform=`translate(${p.x}px,${p.y}px)`;g.at=p;});
     if(noteFor)placeNote();
     // The boat's spot is planned once per view/date (planBoat); a frame only carries it with the map, so it never flickers.
-    if(boatPlan){const pin=boatPlan.pin,p=pin?{x:+pin.anchor.dataset.screenX,y:+pin.anchor.dataset.screenY}:project(boatPlan.point,rendered);boat.style.transform=`translate(${p.x}px,${p.y}px)`;}
+    if(boatPlan){const pin=boatPlan.pin,p=pin?{x:+pin.anchor.dataset.screenX,y:+pin.anchor.dataset.screenY}:project(boatPlan.point,rendered);boat.style.transform=`translate(${p.x}px,${p.y}px)`;boatAt=p;}
     root.dataset.cameraScale=String(camera.scale);
   }
   // Bronze islands per region, faded in like the live bespoke-expeditions hover.
@@ -967,7 +1015,7 @@ async function mountCharterMap(root,options={}) {
     // Decided for the framing the camera is heading to and the pins that view shows, so it holds for a whole flight.
     if(!boatShown||boat.hidden){boatPlan=null;return;}
     boatWidth=boat.querySelector('.ke-boat-face').offsetWidth||boatWidth;
-    const w=boatWidth,shown=inView;
+    const w=boatWidth,shown=m=>m.target;
     // At a destination: moor beside its pin, or on the overview beside its region pin.
     let here=null,best=40;
     markers.forEach(mk=>{if(mk.isRegion)return;const d=Math.hypot((mk.point.x-boatShown.x)*19.2,(mk.point.y-boatShown.y)*10.8);if(d<best){best=d;here=mk;}});
@@ -992,9 +1040,8 @@ async function mountCharterMap(root,options={}) {
     frame=0;
     if(disposed)return;
     if(flight){
-      const progress=Math.min(1,(now-flight.start)/flight.duration),eased=flight.ease?flight.ease(progress):progress*progress*progress*(progress*(progress*6-15)+10);
-      camera=Object.fromEntries(['x','y','scale'].map(k=>[k,flight.from[k]+(flight.to[k]-flight.from[k])*eased]));
-      if(progress===1){flight=null;root.dataset.moving='false';draw();rest();}
+      camera=flightCamera(now);
+      if(now-flight.start>=flight.duration){flight=null;root.dataset.moving='false';draw();rest();}
     }
     // A fling glides on with the finger's speed and slows like a scroll (.998 per ms); past the bounds it stops fast, then settles.
     if(fling){const now=performance.now(),dt=Math.min(32,now-fling.last),area=pane(),raw=fling.raw,hard=clampCamera(raw,area,fling.lim);fling.last=now;
@@ -1006,10 +1053,20 @@ async function mountCharterMap(root,options={}) {
     if(flight||fling)schedule();
   }
   function schedule(){if(!frame&&!disposed)frame=requestAnimationFrame(tick);}
-  function fly(to,duration=1500,ease=null) {
+  const flightCamera=now=>flight.path.at(flight.ease(Math.min(1,Math.max(0,(now-flight.start)/flight.duration))));
+  // One continuous eased flight. View moves (region, back, recentre, sidebar): van Wijk path, ease-in-out, 600-900ms by distance,
+  // planned for where it lands (pins, names, boat) as it starts. Zooms about a point (buttons, wheel, double-tap): `anchor`,
+  // ease-out; pins then fade by zoom as in a pinch and are planned when it ends. A touch grabs any flight where it is.
+  // Reduced motion: no flight, the map cross-fades to the new view instead.
+  function fly(to,{anchor=null,duration=null,ease=null,view:viewMove=false}={}) {
     flight=null;fling=null;
-    if(reduced.matches){camera=to;draw();root.dataset.moving='false';rest();return;}
-    flight={from:{...camera},to,start:performance.now(),duration,ease};root.dataset.moving='true';planBoat();
+    const path=cameraPath(camera,to,pane(),anchor);
+    if(reduced.matches){camera=to;if(!anchor&&path.length>.2)[map,markersLayer,boat,geoLayer].forEach(el=>el.animate([{opacity:0},{opacity:1}],{duration:240,easing:'cubic-bezier(.23,1,.32,1)'}));
+      root.dataset.moving='false';draw();rest(viewMove);return;}
+    flight={path,to,free:Boolean(anchor),start:performance.now(),ease:ease||(anchor?easeOut:easeInOut),
+      duration:duration??Math.round(Math.min(900,Math.max(600,480+300*path.length)))};
+    root.dataset.moving='true';
+    if(!anchor){plan(to,viewMove);planBoat(to);}
     schedule();
   }
   // ---- Free map (owner, 2 Dec 2026: "draggable like Google Maps or Google Earth", pinch and double-tap zoom). While a finger is
@@ -1021,31 +1078,32 @@ async function mountCharterMap(root,options={}) {
     const top=headerInset(),width=stage.clientWidth,height=stage.clientHeight;
     return isPhone()?{x:0,y:top,width,height:Math.max(120,height-top-sheetVisible())}:{x:0,y:top,width:Math.max(120,width-side()),height:Math.max(120,height-top)};
   }
-  // Smallest zoom: the art just covers the map's width (all Indonesia across it); largest: island level.
+  // Smallest zoom: the art just covers the map's width (all Indonesia across it; phones: and its height); largest: island level.
   function limits() {
-    if(lim)return lim;const width=pane().width,min=width/(LAND_BOUNDS[1].x-LAND_BOUNDS[0].x);
+    if(lim)return lim;const {width,height}=pane(),across=width/(LAND_BOUNDS[1].x-LAND_BOUNDS[0].x);
     // A narrow map pane (phones, a tablet beside the sidebar) wears the phone's region names: name only, wrapped.
     root.toggleAttribute('data-narrow',width<600);
-    return lim={bounds:LAND_BOUNDS,min,max:min*MAX_ZOOM};
+    // Phones: the art also covers the pane's height (no linen bands above and below; owner, 2 Dec 2026). Max stays island level.
+    return lim={bounds:LAND_BOUNDS,min:isPhone()?Math.max(across,height/(LAND_BOUNDS[1].y-LAND_BOUNDS[0].y)):across,max:across*MAX_ZOOM};
   }
   const homeCamera=()=>view==='region'?regionCamera(activeRegion):worldCamera();
   // After any move ends: names, pins and boat are placed for the new framing, and the recentre button shows if the map moved.
-  function rest() {
+  function rest(viewMove=false) {
     // The recentre button first: pins and names then keep clear of it (2 Dec: a pin sat under it at 768).
     const home=homeCamera(),area=pane(),a=unproject(paneCenter(area),camera),b=unproject(paneCenter(area),home);
     $('[data-recentre]').hidden=Math.abs(Math.log(camera.scale/home.scale))<.05&&Math.hypot(a.x-b.x,a.y-b.y)*camera.scale<24;
-    placeLabels();planBoat();
+    plan(camera,viewMove);markers.forEach(m=>setOn(m,m.target));planBoat();
   }
   // Back inside the bounds after a drag, pinch or fling: a short ease-out, no bounce (the rubber band already said "edge").
   function settle(limitsAtStart=limits()) {
     const to=clampCamera(camera,pane(),limitsAtStart);
-    if(Math.abs(to.x-camera.x)+Math.abs(to.y-camera.y)>.5||to.scale!==camera.scale)fly(to,380,easeOut);else rest();
+    if(Math.abs(to.x-camera.x)+Math.abs(to.y-camera.y)>.5||to.scale!==camera.scale)fly(to,{duration:380,ease:easeOut});else rest();
   }
   function zoomBy(factor,at=paneCenter(pane())) {
     const l=limits(),scale=Math.min(l.max,Math.max(l.min,(flight?flight.to:camera).scale*factor));free=true;
-    fly(clampCamera(zoomAt(camera,at,scale),pane(),l),320,easeOut);
+    fly(clampCamera(zoomAt(camera,at,scale),pane(),l),{anchor:at,duration:380});
   }
-  const pointers=new Map();let gesture=null,lastTap=null,quietClick=0,wheelRest=0,lastPointer='mouse';
+  const pointers=new Map();let gesture=null,lastTap=null,quietClick=0,lastPointer='mouse';
   const localPoints=r=>[...pointers.values()].map(p=>({x:p.x-r.left,y:p.y-r.top}));
   const middle=pts=>({x:(pts[0].x+pts[1].x)/2,y:(pts[0].y+pts[1].y)/2}),spread=pts=>Math.max(1,Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y));
   // A new finger (or one lifting off a pinch) restarts the gesture from the map as it is now, so nothing jumps.
@@ -1097,13 +1155,14 @@ async function mountCharterMap(root,options={}) {
   on(stage,'dblclick',event=>{if(calibrate||lastPointer==='touch'||event.target.closest('.ke-marker,.ke-zoom'))return;const r=stage.getBoundingClientRect();zoomBy(2,{x:event.clientX-r.left,y:event.clientY-r.top});});
   // Desktop: the wheel scrolls the page; ctrl/cmd + wheel (a trackpad pinch arrives as one) zooms the map at the pointer.
   on(stage,'wheel',event=>{
-    if(!(event.ctrlKey||event.metaKey))return;event.preventDefault();flight=null;fling=null;
-    const r=stage.getBoundingClientRect(),l=limits(),scale=Math.min(l.max,Math.max(l.min,camera.scale*Math.exp(-event.deltaY*.0025)));
-    camera=clampCamera(zoomAt(camera,{x:event.clientX-r.left,y:event.clientY-r.top},scale),pane(),l);free=true;schedule();
-    clearTimeout(wheelRest);wheelRest=setTimeout(rest,160);
+    if(!(event.ctrlKey||event.metaKey))return;event.preventDefault();
+    // Each notch eases toward a goal that adds up (a mouse wheel steps 100px at a time; a trackpad pinch streams small ones).
+    const r=stage.getBoundingClientRect(),at={x:event.clientX-r.left,y:event.clientY-r.top},l=limits();
+    const scale=Math.min(l.max,Math.max(l.min,(flight?.free?flight.to:camera).scale*Math.exp(-event.deltaY*.0025)));
+    free=true;fly(clampCamera(zoomAt(camera,at,scale),pane(),l),{anchor:at,duration:220});
   },{passive:false});
   root.querySelectorAll('[data-zoom]').forEach(button=>on(button,'click',()=>zoomBy(Number(button.dataset.zoom))));
-  on($('[data-recentre]'),'click',()=>{free=false;fly(homeCamera(),700);});
+  on($('[data-recentre]'),'click',()=>{free=false;fly(homeCamera());});
   function reveal(element,delay=0) {
     if(reduced.matches)return;
     element.getAnimations().forEach(a=>a.cancel());
@@ -1144,7 +1203,7 @@ async function mountCharterMap(root,options={}) {
     pickedDay=null;$('.ke-schedule-scroll').scrollTop=0;
     if(isPhone()){snapSheet(root.dataset.schedule==='open'?'open':'half');
       // The tapped pin stays in sight above the sheet.
-      const area=pane(),y=+marker.anchor.dataset.screenY;if(y>area.y+area.height-40)fly(centeredCamera(mapPoint(marker.point),camera.scale,area),450,easeOut);}
+      const area=pane(),y=+marker.anchor.dataset.screenY;if(y>area.y+area.height-40)fly(centeredCamera(mapPoint(marker.point),camera.scale,area),{duration:450,ease:easeOut});}
     else if(root.dataset.sidebar==='collapsed')setSidebar(true,false);
     refreshMenu();status.textContent=`Showing trips at ${marker.point.name}`;
   }
@@ -1165,65 +1224,57 @@ async function mountCharterMap(root,options={}) {
     markersLayer.toggleAttribute('data-highlighting',Boolean(ids));
     markers.forEach(m=>m.anchor.toggleAttribute('data-visit',Boolean(ids)&&(m.isRegion?m.point.members.some(id=>ids.includes(id)):ids.includes(m.point.id))));
   }
-  function updateMarkers() {
-    markers.forEach(m=>{
-      const visible=inView(m);
-      const appeared=visible&&m.anchor.hidden;
-      const wasVisible=!m.anchor.hidden;
-      m.exitTimer&&clearTimeout(m.exitTimer);m.exitTimer=null;
-      m.anchor.getAnimations().forEach(animation=>animation.cancel());
-      m.anchor.hidden=!visible;
-      m.anchor.inert=!visible;
-      if(!visible&&wasVisible&&root.dataset.moving==='true'&&view!=='world'&&!reduced.matches){
-        m.anchor.classList.add('is-exiting');
-        m.anchor.hidden=false;
-        m.anchor.animate([{opacity:1},{opacity:0}],{duration:520,easing:'cubic-bezier(.22,1,.36,1)',fill:'forwards'});
-        m.exitTimer=setTimeout(()=>{m.anchor.hidden=true;m.anchor.style.opacity='';},540);
-      }else if(visible){m.anchor.classList.remove('is-exiting');m.anchor.style.opacity='';}
-      else {m.anchor.classList.remove('is-exiting');m.anchor.hidden=true;m.anchor.style.opacity='';}
-      if(appeared)reveal(m.anchor,100+markers.filter(n=>n.isRegion===m.isRegion).indexOf(m)*35);
-    });
-    placeLabels();planBoat();
-  }
-  function hideDestinationMarkers() {
-    markers.filter(marker=>!marker.isRegion).forEach(marker=>{marker.exitTimer&&clearTimeout(marker.exitTimer);marker.exitTimer=null;marker.anchor.getAnimations().forEach(animation=>animation.cancel());marker.anchor.hidden=true;marker.anchor.classList.remove('is-exiting');marker.anchor.style.opacity='';});
-  }
-  function placeLabels() {
-    // Labels take their preferred side unless it collides with another label, a pin or the controls.
-    // The boat never moves a label (it docks instead), so names stay put while dates change.
-    const shownPins=markers.filter(m=>!m.anchor.hidden&&!m.anchor.classList.contains('is-exiting')),occupied=[];
-    const stageRect=stage.getBoundingClientRect(),area=pane();
-    // A pin that would sit on a pin already placed waits for a closer zoom. The open region's destinations go first, then its
-    // ports, then the rest; region pins never clash (four of them, far apart).
+  // Plans the map for camera `cam` (where a flight lands, or where the map rests): which pins belong to the view, the zoom range
+  // each may show in (lo/hi, read by draw every frame), which side each name takes, which island names fit. All layout reads
+  // happen here, once per move, never per frame: boxes are measured where they are drawn now and moved to where `cam` puts them.
+  // `viewMove` (a region opened or left): the pins of the new view also get their size here, before they fade in, so a pin never
+  // changes size on screen (owner image 19: pins popped from small to big as a region opened).
+  function plan(cam=camera,viewMove=false) {
+    if(!markers.length)return;
+    const stageRect=stage.getBoundingClientRect(),area=pane(),detail=limits().min*DETAIL_ZOOM,at=point=>project(mapPoint(point),cam);
+    const moveOf=m=>{const p=at(m.point);return [p.x-(+m.anchor.dataset.screenX||0),p.y-(+m.anchor.dataset.screenY||0)];};
+    const shifted=(r,[dx,dy],pad=0)=>({left:r.left+dx-pad,right:r.right+dx+pad,top:r.top+dy-pad,bottom:r.bottom+dy+pad});
+    // The open region's destinations go first, then its ports, then the rest: a pin waits for a closer zoom while it would sit on
+    // one placed before it, or on the breadcrumb or the map buttons.
     const rank=m=>m.isRegion||lookup[activeRegion]?.members.includes(m.point.id)?0:regionPorts[activeRegion]?.includes(m.point.id)?1:2;
-    const size=(shownPins.find(m=>!m.isRegion)?.button.offsetWidth||28)+2,placed=[];
-    // Pins also keep clear of the breadcrumb and the map buttons.
+    const size=(markers.find(m=>!m.isRegion)?.button.offsetWidth||28)+2;
     const chrome=[...root.querySelectorAll('.ke-nav .ke-crumb,.ke-zoom-btn:not([hidden])')].map(el=>el.getBoundingClientRect()).filter(r=>r.width)
       .map(r=>({left:r.left-stageRect.left-size/2,right:r.right-stageRect.left+size/2,top:r.top-stageRect.top-size/2,bottom:r.bottom-stageRect.top+size/2}));
-    const visible=shownPins.sort((a,b)=>rank(a)-rank(b)).filter(m=>{const x=+m.anchor.dataset.screenX,y=+m.anchor.dataset.screenY;
-      const clash=!m.isRegion&&(placed.some(o=>Math.abs(o.x-x)<size&&Math.abs(o.y-y)<size)||chrome.some(r=>x>r.left&&x<r.right&&y>r.top&&y<r.bottom));m.anchor.toggleAttribute('data-culled',clash);
-      if(!clash)placed.push({x,y});return !clash;});
-    markers.filter(m=>m.anchor.hidden).forEach(m=>m.anchor.removeAttribute('data-culled'));
+    const underChrome=m=>{const p=at(m.point);return chrome.some(r=>p.x>r.left&&p.x<r.right&&p.y>r.top&&p.y<r.bottom);};
+    const ranked=markers.filter(m=>!m.isRegion&&candidate(m)).sort((a,b)=>rank(a)-rank(b));
+    const lows=pinThresholds(ranked.map(m=>({...mapPoint(m.point),gate:underChrome(m)?Infinity:detail})),size);
+    markers.forEach(m=>{m.lo=m.isRegion?0:Infinity;m.hi=m.isRegion?detail:Infinity;});
+    ranked.forEach((m,i)=>{m.lo=lows[i];});
+    markers.forEach(m=>{
+      m.target=cam.scale>=m.lo&&cam.scale<m.hi;
+      // QA hooks: data-out = not part of this view at this zoom level; data-culled = part of it, waiting for a closer zoom.
+      const level=m.isRegion?cam.scale<detail:candidate(m)&&cam.scale>=detail;
+      m.anchor.toggleAttribute('data-out',!level);m.anchor.toggleAttribute('data-culled',level&&!m.target);
+    });
+    const visible=markers.filter(m=>m.target).sort((a,b)=>rank(a)-rank(b));
+    // Pins packed close on screen (small displays, tight regions) shrink with their names and the boat, down to 90% (never phones).
+    const pins=visible.filter(m=>!m.isRegion);
+    if(viewMove&&pins.length){
+      let gap=Infinity;pins.forEach((a,i)=>{const p=at(a.point);pins.slice(i+1).forEach(b=>{const q=at(b.point);gap=Math.min(gap,Math.hypot(p.x-q.x,p.y-q.y));});});
+      root.style.setProperty('--marker-scale',String(!isPhone()&&gap<Infinity?Math.min(1,Math.max(.9,gap/((size-2)*3))):1));
+    }
     const overlaps=(a,b)=>Math.max(0,Math.min(a.right,b.right)-Math.max(a.left,b.left))*Math.max(0,Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top));
-    // Pins packed close on screen (small displays, tight regions) shrink with their names and the boat, down to 75%.
-    const pins=visible.filter(m=>!m.isRegion),pinSize=pins[0]?.button.offsetWidth||0;let gap=Infinity;
-    pins.forEach((a,i)=>pins.slice(i+1).forEach(b=>{gap=Math.min(gap,Math.hypot(a.anchor.dataset.screenX-b.anchor.dataset.screenX,a.anchor.dataset.screenY-b.anchor.dataset.screenY));}));
-    root.style.setProperty('--marker-scale',String(!isPhone()&&pinSize&&gap<Infinity?Math.min(1,Math.max(.9,gap/(pinSize*3))):1));
-    const icons=visible.map(m=>m.button.querySelector('.ke-pin').getBoundingClientRect());
-    icons.forEach((r,i)=>{icons[i]={left:r.left-3,right:r.right+3,top:r.top-3,bottom:r.bottom+3};});
-    // Names also keep clear of the boat's hull (it carries no caption of its own).
-    if(!boat.hidden){const r=boat.querySelector('.ke-boat-hull').getBoundingClientRect();if(r.width)icons.push({left:r.left-3,right:r.right+3,top:r.top-3,bottom:r.bottom+3});}
+    const icons=visible.map(m=>shifted(m.button.querySelector('.ke-pin').getBoundingClientRect(),moveOf(m),3));
+    // Names also keep clear of the boat's hull (it carries no caption of its own), where this camera will draw it.
+    if(!boat.hidden&&boatPlan&&boatAt){const r=boat.querySelector('.ke-boat-hull').getBoundingClientRect(),q=boatPlan.pin?at(boatPlan.pin.point):project(boatPlan.point,cam);
+      if(r.width)icons.push(shifted(r,[q.x-boatAt.x,q.y-boatAt.y],3));}
     // Names also avoid the breadcrumb, the page title and the zoom buttons.
     const controls=controlBoxes().map(b=>({left:b.l+stageRect.left,right:b.r+stageRect.left,top:b.t+stageRect.top,bottom:b.b+stageRect.top}));
+    const occupied=[];
     visible.forEach(m=>{
       delete m.button.dataset.labelHidden;
-      const requested=m.point.label||'bottom';
+      const requested=m.point.label||'bottom',move=moveOf(m);
       const preferred=[...(m.isRegion?['top']:[]),'bottom','right','left'].includes(requested)?requested:'bottom';
       let best=preferred,score=Infinity,blocked=false;
       // Region names sit beside their pin (right, else left); above or below only when both sides would collide or leave the map.
       for(const side of m.isRegion?['right','left','top','bottom']:[...new Set([preferred,'bottom','right','left','top'])]){
         m.button.dataset.label=side;
-        const r=m.button.querySelector('.ke-marker-label').getBoundingClientRect();
+        const r=shifted(m.button.querySelector('.ke-marker-label').getBoundingClientRect(),move);
         const inset=m.isRegion?NAME_INSET:4,edge=Math.max(0,stageRect.left+area.x+inset-r.left)+Math.max(0,r.right-(stageRect.left+area.x+area.width-inset))+
           Math.max(0,stageRect.top+area.y+4-r.top)+Math.max(0,r.bottom-(stageRect.top+area.height+area.y-4));
         const covered=controls.reduce((sum,box)=>sum+overlaps(r,box),0);
@@ -1237,13 +1288,13 @@ async function mountCharterMap(root,options={}) {
       // A region name gives way only to the controls, the pane edge and other pins (the zoom buttons are a no-label zone, 2 Dec); its pin
       // stays, so the way in is still there, and the overview camera always frames every region name clear.
       if(m.isRegion?blocked:blocked||score>0){m.button.dataset.labelHidden='true';return;}
-      const r=m.button.querySelector('.ke-marker-label').getBoundingClientRect();
-      occupied.push({left:r.left-3,right:r.right+3,top:r.top-3,bottom:r.bottom+3});
+      occupied.push(shifted(m.button.querySelector('.ke-marker-label').getBoundingClientRect(),move,3));
     });
     // Faint island names (Indonesia view only) give way to every pin, name and control.
+    const boatBoxes=icons.length>visible.length?[icons.at(-1)]:[];
     geoLabels.forEach(g=>{g.el.hidden=view!=='world';if(g.el.hidden)return;delete g.el.dataset.hidden;
-      const r=g.el.getBoundingClientRect(),edge=r.left<stageRect.left+4||r.right>stageRect.left+area.x+area.width-4;
-      const boatBoxes=boat.hidden?[]:[boat.querySelector('.ke-boat-hull').getBoundingClientRect()];
+      const p=project(mapPoint(g.point),cam),r=shifted(g.el.getBoundingClientRect(),[p.x-(g.at?.x??p.x),p.y-(g.at?.y??p.y)]);
+      const edge=r.left<stageRect.left+4||r.right>stageRect.left+area.x+area.width-4;
       if(edge||[...occupied,...icons,...controls,...boatBoxes].some(b=>overlaps(r,b)>0))g.el.dataset.hidden='true';});
   }
   function updateChrome() {
@@ -1531,7 +1582,7 @@ async function mountCharterMap(root,options={}) {
   }
   function refreshMenu() {
     syncQuickTrigger();renderMenu();placeBoat();
-    draw();placeLabels();schedule();
+    draw();plan(flight&&!flight.free?flight.to:camera);if(!flight)markers.forEach(m=>setOn(m,m.target));schedule();
   }
   function setRange(from,to=null,announce=true,keepMonth=false) {
     range={from,to};pickedDay=null;
@@ -1586,12 +1637,12 @@ async function mountCharterMap(root,options={}) {
   // The region also lives in the URL hash (#raja-ampat-papua): a reload restores it and the link can be shared (E).
   function enterRegion(id,fromHistory=false) {
     closeRegionMenu();closeNote();
-    if(view==='region'&&activeRegion===id){free=false;fly(regionCamera(id),700);return;}
+    if(view==='region'&&activeRegion===id){free=false;fly(regionCamera(id));return;}
     if(!fromHistory&&history.state?.keSheet){closeSheet(()=>enterRegion(id));return;}
     if(!fromHistory)history[view==='world'?'pushState':'replaceState']({...history.state,keRegion:id,keSheet:false},'',urlFor(id));
     // Phones: the map flies to the region above a half-open sheet, so its calendar is already in reach.
     setSheet(isPhone()?'half':'closed');root.dataset.moving='true';resetPlace();view='region';activeRegion=id;free=false;
-    updateChrome();updateMarkers();fly(regionCamera(id),1650);
+    updateChrome();fly(regionCamera(id),{view:true});
     $('[data-action=world]').focus({preventScroll:true});
   }
   function goWorld() {
@@ -1603,7 +1654,7 @@ async function mountCharterMap(root,options={}) {
     closeNote();
     if(view==='world')return;
     setSheet('closed');root.dataset.moving='true';const previous=activeRegion;resetPlace();view='world';activeRegion=null;free=false;
-    updateChrome();updateMarkers();fly(worldCamera(),1300);
+    updateChrome();fly(worldCamera(),{view:true});
     markers.find(m=>m.point.id===previous)?.button.focus({preventScroll:true});
   }
   // Period row: the arrows step the month; "Calendar" opens the day calendar under it (closed by default, a detail tool).
@@ -1780,7 +1831,7 @@ async function mountCharterMap(root,options={}) {
   function setSidebar(open,focus=true) {
     root.dataset.sidebar=open?'open':'collapsed';
     $('.ke-collapse').setAttribute('aria-expanded',String(open));$('.ke-expand').hidden=open;$('.ke-quick').hidden=open;if(open)closeQuick();else syncQuickTrigger();menu.inert=!open;
-    lim=null;free=false;fly(homeCamera(),900);
+    lim=null;free=false;fly(homeCamera());
     if(focus)(open?$('.ke-collapse'):$('.ke-expand')).focus({preventScroll:true});
   }
   root.querySelectorAll('[data-collapse]').forEach(button=>on(button,'click',()=>setSidebar(root.dataset.sidebar==='collapsed')));
@@ -1828,7 +1879,7 @@ async function mountCharterMap(root,options={}) {
     // it, so Back from a shared or reloaded region link still lands on Indonesia.
     const startRegion=hashRegion();
     if(history.state?.keRegion||history.state?.keSheet||startRegion)history.replaceState({...history.state,keRegion:null,keSheet:false},'',urlFor(null));
-    syncHeaderInset();camera=worldCamera();draw();updateMarkers();updateChrome();
+    syncHeaderInset();camera=worldCamera();draw();rest();updateChrome();
     if(startRegion){enterRegion(startRegion);if(flight){camera=flight.to;flight=null;root.dataset.moving='false';draw();rest();}}
     if(!reduced.matches){
       reveal(intro,120);reveal(map,150);markers.filter(m=>m.isRegion).forEach((m,i)=>reveal(m.anchor,300+i*100));
