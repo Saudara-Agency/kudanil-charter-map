@@ -22,6 +22,16 @@ function fitCamera(points, viewport, padding=100, maxScale=Infinity) {
 // within [min, max]. Pure, so tests cover it.
 const clampNumber=(value,low,high)=>Math.min(high,Math.max(low,value));
 const paneCenter=pane=>({x:pane.x+pane.width/2,y:pane.y+pane.height/2});
+// The region a resting map shows (owner, 3 Dec 2026: "pan to Beyond Komodo, it shows there"). `regions` = [{id, points}] in
+// screen px. A region wins only with a point inside the pane (less `inset`) and its nearest point within `ratio` of the active
+// region's nearest point to the pane centre: the ratio is the hysteresis, so a map resting on a border never flips back.
+function regionInView(regions,pane,active,ratio=.8,inset=24) {
+  const c=paneCenter(pane),near=r=>Math.min(...r.points.map(q=>Math.hypot(q.x-c.x,q.y-c.y)));
+  const inside=q=>q.x>=pane.x+inset&&q.x<=pane.x+pane.width-inset&&q.y>=pane.y+inset&&q.y<=pane.y+pane.height-inset;
+  const own=regions.find(r=>r.id===active),limit=ratio*(own?near(own):Infinity);
+  const best=regions.filter(r=>r.id!==active&&r.points.some(inside)).map(r=>({id:r.id,d:near(r)})).sort((a,b)=>a.d-b.d)[0];
+  return best&&best.d<=limit?best.id:active;
+}
 function clampCamera(camera, pane, {bounds, min, max}) {
   const scale=clampNumber(camera.scale,min,max),cam=scale===camera.scale?camera:zoomAt(camera,paneCenter(pane),scale);
   const axis=(at,low,high,start,size)=>{const a=low*scale,b=high*scale;return b-a<=size?start+(size-(b-a))/2-a:clampNumber(at,start+size-b,start-a);};
@@ -744,15 +754,15 @@ const backGlyph='<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M8 1.5 3.5
 const calendarGlyph='<svg class="ke-cal-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
 // Guests see two states only; dry dock days wear "Inquiry only" (owner 6 Nov: never say dry dock on the calendar).
 // Lead with what is available (owner, 2 Dec 2026): the key names green only; other days are plain and say why on hover or tap.
-// Two states, two swatches drawn like the days themselves (owner 3 Dec 2026: every other date is an invitation, "Inquiry only").
-const legend='<div class="ke-legend"><span><i class="available" aria-hidden="true">8</i>Available</span><span><i class="inquiry" aria-hidden="true">8</i>Inquiry only</span></div>';
+// Two small swatches beside the month name, no sample numbers (owner 3 Dec 2026: "keep the legend like it was previously").
+const legend='<div class="ke-legend"><span><i class="available"></i>Available</span><span><i class="inquiry"></i>Inquiry only</span></div>';
 // The month calendar (2 Dec 2026, owner: bring the calendar back; pattern ported from Airbnb's listing calendar): month left,
-// arrows right, then the grid, then the key under it as its own row (owner 3 Dec 2026: a clearer legend).
-const calendarFrame=(id,grid)=>`<div class="ke-calendar-top"><h3 class="ke-month" aria-live="polite"></h3>
+// the key beside it (its own row under the month when the panel is narrow), arrows, then the grid.
+const calendarFrame=(id,grid)=>`<div class="ke-calendar-top"><h3 class="ke-month" aria-live="polite"></h3>${legend}
     <button type="button" class="ke-calendar-arrow" data-step="-1" aria-label="Previous month"><svg viewBox="0 0 8 12" aria-hidden="true"><path d="M6.5 1 1.5 6l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <button type="button" class="ke-calendar-arrow" data-step="1" aria-label="Next month"><svg viewBox="0 0 8 12" aria-hidden="true"><path d="M1.5 1l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <button type="button" class="ke-cal-toggle" aria-expanded="false" aria-controls="${id}">${calendarGlyph}<span>Calendar</span></button></div>
-  <div class="ke-calendar-body" id="${id}">${grid}${legend}</div>`;
+  <div class="ke-calendar-body" id="${id}">${grid}</div>`;
 // The live kudanil.com/bespoke-expeditions artwork (traced to 3840x1400 SVGs: land, plus one bronze overlay per region in the same
 // frame) placed in the 1920x1080 map units that pins, ports and the sea mask use.
 const LAND_ART={x:52,y:216,width:1820.16,height:663.6};
@@ -868,7 +878,7 @@ async function mountCharterMap(root,options={}) {
       <div class="ke-zoom" role="group" aria-label="Map zoom">
         <button type="button" class="ke-zoom-btn" data-zoom="2" aria-label="Zoom in"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v10M2 7h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
         <button type="button" class="ke-zoom-btn" data-zoom=".5" aria-label="Zoom out"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-        <button type="button" class="ke-zoom-btn ke-recentre" data-recentre aria-label="Show the whole view again" hidden><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M1.5 5V1.5H5M9 1.5h3.5V5M12.5 9v3.5H9M5 12.5H1.5V9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button type="button" class="ke-zoom-btn ke-recentre" data-recentre aria-label="Show the whole view again" inert><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M1.5 5V1.5H5M9 1.5h3.5V5M12.5 9v3.5H9M5 12.5H1.5V9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </div>
     </div>
     <aside class="ke-schedule" aria-labelledby="${titleId}">
@@ -951,7 +961,7 @@ async function mountCharterMap(root,options={}) {
   // Stage-relative boxes no pin or name may sit on: the breadcrumb, the page title until the map is moved, the zoom buttons.
   function controlBoxes() {
     const s=stage.getBoundingClientRect();
-    return [...root.querySelectorAll('.ke-nav .ke-crumb,.ke:not([data-free]) .ke-intro,.ke-zoom-btn:not([hidden])')].map(el=>el.getBoundingClientRect())
+    return [...root.querySelectorAll('.ke-nav .ke-crumb,.ke:not([data-free]) .ke-intro,.ke-zoom-btn:not([inert])')].map(el=>el.getBoundingClientRect())
       .filter(r=>r.width>0&&r.height>0).map(r=>({l:r.left-s.left-4,r:r.right-s.left+4,t:r.top-s.top-4,b:r.bottom-s.top+4}));
   }
   function regionCamera(id) {
@@ -985,9 +995,13 @@ async function mountCharterMap(root,options={}) {
     return over>0&&room>0?clampCamera({...cam,y:cam.y+Math.min(over,room)},pane(),limits()):cam;
   }
   // Declutter by zoom (owner, 2 Dec 2026, like Google Maps): zoomed out the 4 region pins, zoomed in the destinations and ports.
-  // A region view keeps to its own destinations and ports (2 Dec 2026, subtract: neighbours crowded its edges); zoomed in on the
-  // Indonesia view every destination shows.
-  const candidate=m=>m.isRegion||view==='world'||lookup[activeRegion].members.includes(m.point.id)||regionPorts[activeRegion].includes(m.point.id);
+  // A region's home frame keeps to its own destinations and ports (2 Dec 2026, subtract: neighbours crowded its edges). Once the
+  // guest moves the map, neighbours in view show too (owner, 3 Dec 2026: pan from Banda to Beyond Komodo and it shows there).
+  const own=(id,m)=>lookup[id].members.includes(m.point.id)||regionPorts[id].includes(m.point.id);
+  const candidate=m=>m.isRegion||view==='world'||free||own(activeRegion,m);
+  // Pins that are not the open region's own wait for a closer zoom: NEAR_ZOOM x the Indonesia start view (owner image 35, 3 Dec
+  // 2026: every destination showing one step in from Indonesia was "a mess"). Cached with the zoom limits.
+  const NEAR_ZOOM=2.2,nearScale=()=>{const l=limits();return l.near??=Math.max(l.min*DETAIL_ZOOM,worldCamera().scale*NEAR_ZOOM);};
   const geoLabels=[...root.querySelectorAll('.ke-geo-label')].map((el,i)=>({el,point:(options.geoLabels||GEO_LABELS)[i]}));
   // Each pin may show while the zoom is in [lo, hi) (plan() sets them): region pins below the detail zoom, a destination from the
   // zoom where it clears every shown neighbour. A pin fades on with 4% to spare and off at the edge itself (hysteresis, no
@@ -1137,10 +1151,28 @@ async function mountCharterMap(root,options={}) {
   }
   // After any move ends: names, pins and boat are placed for the new framing, and the recentre button shows if the map moved.
   function rest(viewMove=false) {
-    // The recentre button first: pins and names then keep clear of it (2 Dec: a pin sat under it at 768).
+    // A region view the guest moved becomes the region it now shows (PAN-REGIONS-SPEC): at rest only, never mid-gesture.
+    if(free&&view==='region'&&camera.scale>=limits().min*DETAIL_ZOOM)follow();
+    // The recentre button first: pins and names then keep clear of it (2 Dec: a pin sat under it at 768). It keeps its slot
+    // when idle (inert, faded), so + and - never move under the pointer (owner image 36).
     const home=homeCamera(),area=pane(),a=unproject(paneCenter(area),camera),b=unproject(paneCenter(area),home);
-    $('[data-recentre]').hidden=opening||Math.abs(Math.log(camera.scale/home.scale))<.05&&Math.hypot(a.x-b.x,a.y-b.y)*camera.scale<24;
+    $('[data-recentre]').inert=opening||Math.abs(Math.log(camera.scale/home.scale))<.05&&Math.hypot(a.x-b.x,a.y-b.y)*camera.scale<24;
     plan(camera,viewMove);markers.forEach(m=>setOn(m,m.target));planBoat();
+  }
+  // The open region gives way to the one whose pins sit nearest the middle of the resting map (regionInView, 0.8 hysteresis).
+  // A selected destination keeps its region while its pin is still in sight.
+  function follow() {
+    const area=pane(),id=regionInView(regions.map(r=>({id:r.id,points:regionPoints(r.id).map(q=>project(mapPoint(q),camera))})),area,activeRegion);
+    if(id===activeRegion)return;
+    if(noteFor){const q=project(mapPoint(noteFor.point),camera);if(q.x>=area.x&&q.x<=area.x+area.width&&q.y>=area.y&&q.y<=area.y+area.height)return;closeNote(false);}
+    handoff(id);
+  }
+  // What the region switcher does, minus the flight, the sheet move and the focus move: the camera stays in the guest's hand.
+  // Month, picked dates, booked toggle, filters, sidebar and sheet snap point are kept; no history entry (Back = Indonesia).
+  function handoff(id) {
+    history.replaceState({...history.state,keRegion:id},'',urlFor(id));
+    activeRegion=id;resetPlace();updateChrome();
+    root.querySelectorAll('.ke-region-current,.ke-sheet-head,.ke-schedule-scroll').forEach(el=>el.animate([{opacity:0},{opacity:1}],{duration:200,easing:'cubic-bezier(.23,1,.32,1)'}));
   }
   // Back inside the bounds after a drag, pinch or fling: a short ease-out, no bounce (the rubber band already said "edge").
   function settle(limitsAtStart=limits()) {
@@ -1247,7 +1279,10 @@ async function mountCharterMap(root,options={}) {
   // A destination tap opens the schedule on that destination (owner, 2 Dec 2026: the pins look clickable, so a tap must open
   // the panel, as on staging v1.3.5). The region crumb, a second tap, Esc or another region go back to the region.
   function openNote(marker) {
-    closeNote(false);noteFor=marker;marker.button.setAttribute('aria-expanded','true');highlightVisits([marker.point.id]);
+    closeNote(false);
+    // A neighbour's pin (shown once the map was moved) opens in its own region.
+    if(view==='region'&&!own(activeRegion,marker))handoff(regions.find(r=>own(r.id,marker)).id);
+    noteFor=marker;marker.button.setAttribute('aria-expanded','true');highlightVisits([marker.point.id]);
     pickedDay=null;$('.ke-schedule-scroll').scrollTop=0;
     if(isPhone()){snapSheet(root.dataset.schedule==='open'?'open':'half');
       // The tapped pin stays in sight above the sheet.
@@ -1279,24 +1314,26 @@ async function mountCharterMap(root,options={}) {
   // changes size on screen (owner image 19: pins popped from small to big as a region opened).
   function plan(cam=camera,viewMove=false) {
     if(!markers.length)return;
-    const stageRect=stage.getBoundingClientRect(),area=pane(),detail=limits().min*DETAIL_ZOOM,at=point=>project(mapPoint(point),cam);
+    const stageRect=stage.getBoundingClientRect(),area=pane(),detail=limits().min*DETAIL_ZOOM,near=nearScale(),at=point=>project(mapPoint(point),cam);
+    // Region pins give way where destinations take over: the open region's own pins at the detail zoom, everything else at `near`.
+    const gate=m=>view==='region'&&own(activeRegion,m)?detail:near,regionHi=view==='world'?near:detail;
     const moveOf=m=>{const p=at(m.point);return [p.x-(+m.anchor.dataset.screenX||0),p.y-(+m.anchor.dataset.screenY||0)];};
     const shifted=(r,[dx,dy],pad=0)=>({left:r.left+dx-pad,right:r.right+dx+pad,top:r.top+dy-pad,bottom:r.bottom+dy+pad});
     // The open region's destinations go first, then its ports, then the rest: a pin waits for a closer zoom while it would sit on
     // one placed before it, or on the breadcrumb or the map buttons.
     const rank=m=>m.isRegion||lookup[activeRegion]?.members.includes(m.point.id)?0:regionPorts[activeRegion]?.includes(m.point.id)?1:2;
     const size=(markers.find(m=>!m.isRegion)?.button.offsetWidth||28)+2;
-    const chrome=[...root.querySelectorAll('.ke-nav .ke-crumb,.ke-zoom-btn:not([hidden])')].map(el=>el.getBoundingClientRect()).filter(r=>r.width)
+    const chrome=[...root.querySelectorAll('.ke-nav .ke-crumb,.ke-zoom-btn:not([inert])')].map(el=>el.getBoundingClientRect()).filter(r=>r.width)
       .map(r=>({left:r.left-stageRect.left-size/2,right:r.right-stageRect.left+size/2,top:r.top-stageRect.top-size/2,bottom:r.bottom-stageRect.top+size/2}));
     const underChrome=m=>{const p=at(m.point);return chrome.some(r=>p.x>r.left&&p.x<r.right&&p.y>r.top&&p.y<r.bottom);};
     const ranked=markers.filter(m=>!m.isRegion&&candidate(m)).sort((a,b)=>rank(a)-rank(b));
-    const lows=pinThresholds(ranked.map(m=>({...mapPoint(m.point),gate:underChrome(m)?Infinity:detail})),size);
-    markers.forEach(m=>{m.lo=m.isRegion?0:Infinity;m.hi=m.isRegion?detail:Infinity;});
+    const lows=pinThresholds(ranked.map(m=>({...mapPoint(m.point),gate:underChrome(m)?Infinity:gate(m)})),size);
+    markers.forEach(m=>{m.lo=m.isRegion?0:Infinity;m.hi=m.isRegion?regionHi:Infinity;});
     ranked.forEach((m,i)=>{m.lo=lows[i];});
     markers.forEach(m=>{
       m.target=cam.scale>=m.lo&&cam.scale<m.hi;
       // QA hooks: data-out = not part of this view at this zoom level; data-culled = part of it, waiting for a closer zoom.
-      const level=m.isRegion?cam.scale<detail:candidate(m)&&cam.scale>=detail;
+      const level=m.isRegion?cam.scale<regionHi:candidate(m)&&cam.scale>=gate(m);
       m.anchor.toggleAttribute('data-out',!level);m.anchor.toggleAttribute('data-culled',level&&!m.target);
     });
     const visible=markers.filter(m=>m.target).sort((a,b)=>rank(a)-rank(b));
