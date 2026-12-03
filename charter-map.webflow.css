@@ -15,7 +15,7 @@
   --sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:max(20px,calc(var(--u) * 2.4));--sp-6:max(28px,calc(var(--u) * 3.2));--pad:max(18px,calc(var(--u) * 2.4));
   --ctl:max(40px,calc(var(--u) * 4.4));--touch:44px;
   --r:max(3px,calc(var(--u) * .4));--r-lg:max(6px,calc(var(--u) * .8));--r-pin:max(2px,calc(var(--u) * .2));--hair:max(1px,calc(var(--u) * .1));
-  --ease:cubic-bezier(.785,.135,.15,.86);--ease-out:cubic-bezier(.23,1,.32,1);--dur:180ms;
+  --ease:cubic-bezier(.785,.135,.15,.86);--ease-out:cubic-bezier(.23,1,.32,1);--ease-sheet:cubic-bezier(.32,.72,0,1);--dur:180ms;
   --gutter:60px;--drawer-width:clamp(360px,calc(var(--u) * 50),520px);--side:var(--drawer-width);
   /* Pins size like the site's `.bes-map-location-ic`, whose rem is 0.52vw (10px from 1920px up): padding 1rem, glyph min(2.4rem,2.2vh). */
   --site-rem:min(.5208333333vw,10px);--pin-pad:var(--site-rem);--pin-icon:min(calc(var(--site-rem) * 2.4),2.2vh);--pin:max(28px,calc(var(--pin-icon) + var(--pin-pad) * 2 + 2px));
@@ -379,8 +379,9 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
   /* The sheet: closed, it shows its bar (place, count, next open sailing); open, it reaches just under the breadcrumb. */
   .ke-schedule{top:auto;height:calc(100% - var(--ke-header,0px) - 64px);border-left:0;border-radius:var(--r-lg) var(--r-lg) 0 0;box-shadow:0 -8px 24px rgba(0,51,87,.14);transform:translateY(calc(100% - var(--sheet-peek,56px)))}
   .ke[data-schedule=open] .ke-schedule{transform:none}
-  .ke-sheet-head{position:relative;flex:none;display:grid;border-bottom:var(--hair) solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
-  .ke[data-schedule=open] .ke-sheet-head{padding-bottom:0}
+  .ke-sheet-head{position:relative;flex:none;display:grid;border-bottom:var(--hair) solid var(--line)}
+  /* Closed, the last thing on the peek clears the home indicator. */
+  .ke[data-schedule=closed]:not([data-feature]) .ke-sheet-head,.ke[data-schedule=closed] .ke-feature-slot{padding-bottom:env(safe-area-inset-bottom,0px)}
   .ke .ke-schedule-bar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;column-gap:var(--sp-3);width:100%;min-height:56px;padding:var(--sp-3) 20px var(--sp-2);border:0;background:transparent;color:var(--navy);font:500 17px/1.2 var(--deck);letter-spacing:.01em;text-align:left}
   /* The grabber says "this pulls up". */
   .ke-schedule-bar::before{content:'';position:absolute;left:50%;top:6px;width:36px;height:4px;margin-left:-18px;border-radius:2px;background:var(--navy-20)}
@@ -390,16 +391,38 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
   /* The region's expedition: a secondary text link right under the name (F), open or closed. */
   .ke .ke-sheet-head .ke-expedition-peek:not([hidden]){justify-self:start;display:inline-flex;align-items:center;min-height:var(--touch);margin:-10px 20px 0;padding:0;border:0;background:transparent;color:var(--navy);text-transform:none;letter-spacing:0;text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:var(--hair)}
   .ke .ke-menu-line .ke-expedition{display:none}
-  /* The next open sailing, readable in full, under a hairline. */
-  .ke .ke-peek-next:not([hidden]){display:grid;grid-template-columns:64px minmax(0,1fr);align-items:center;gap:var(--sp-3);margin:0 20px;padding:var(--sp-3) 0 var(--sp-4);border:0;border-top:var(--hair) solid var(--line);background:transparent;color:var(--navy);text-align:left;font:400 var(--fs)/1.3 var(--micro)}
-  .ke[data-schedule=open] .ke-peek-next{display:none!important}
-  .ke-peek-next img{width:64px;height:44px;object-fit:cover;border-radius:var(--r);background:var(--brown-20)}
-  .ke .ke-peek-next:not([hidden]):not(:has(img)){grid-template-columns:minmax(0,1fr)}
-  .ke-peek-text{display:grid;gap:2px;min-width:0}.ke-peek-text b{font:500 16px/1.2 var(--deck);letter-spacing:.01em;font-variant-numeric:tabular-nums}
-  .ke-peek-text b{white-space:nowrap}
-  .ke-peek-sub{display:flex;align-items:center;gap:var(--sp-2);min-width:0}
-  .ke-peek-sub>span:first-child{min-width:0;overflow:hidden;color:var(--ink-2);text-overflow:ellipsis;white-space:nowrap}
-  .ke-peek-sub .ke-status{flex:none}
+  /* The month's next trip, above the calendar at every snap point (v1.4.2, owner 3 Dec 2026: no jump on opening). One element:
+     peek and half show its row (photo, dates, nights and type in plain words); open unfolds port and actions under it and tints
+     the type, in the sheet's own curve. Photo, dates and nights never move, so nothing slides past the finger. */
+  .ke-feature-slot{padding:0 var(--pad);border-bottom:var(--hair) solid var(--line)}
+  .ke .ke-feature{--thumb:64px;grid-template-rows:auto 0fr;row-gap:0;padding:var(--sp-3) 0 var(--sp-4);border-top:0;
+    transition:grid-template-rows .5s var(--ease-sheet),background-color .5s var(--ease-sheet)}
+  .ke[data-schedule=open] .ke-feature{grid-template-rows:auto 1fr}
+  .ke-feature .ke-trip-body{align-self:stretch;min-height:0;overflow:hidden;opacity:0;visibility:hidden;transition:opacity .15s var(--ease-out),visibility 0s .5s}
+  .ke-feature .ke-trip-body>*{transform:translateY(-6px);transition:transform .5s var(--ease-sheet)}
+  .ke-feature .ke-trip-body>:first-child{margin-top:var(--sp-3)}
+  .ke[data-schedule=open] .ke-feature .ke-trip-body{opacity:1;visibility:visible;transition:opacity .3s var(--ease-out) .06s,visibility 0s}
+  .ke[data-schedule=open] .ke-feature .ke-trip-body>*{transform:none}
+  .ke .ke-feature .ke-status{padding-inline:0;background-color:transparent;color:var(--ink-2);transition:padding .5s var(--ease-sheet),background-color .5s var(--ease-sheet),color .5s var(--ease-sheet)}
+  .ke-feature .ke-status::before{content:'·\00a0';display:inline-block;max-width:1em;overflow:hidden;vertical-align:bottom;transition:max-width .5s var(--ease-sheet),opacity .2s var(--ease-out)}
+  .ke[data-schedule=open] .ke-feature .ke-status{padding-inline:var(--sp-2);background-color:var(--ok-bg);color:var(--ok)}
+  .ke[data-schedule=open] .ke-feature .ke-status::before{max-width:0;opacity:0}
+  .ke-feature .ke-nights,.ke-feature .ke-trip-region{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* Indonesia (and crossings): the row says where under the dates, like before; open unfolds the nights line under it. */
+  .ke-feature .ke-trip-head:has(.ke-trip-region){grid-template-rows:auto auto 0fr;transition:grid-template-rows .5s var(--ease-sheet)}
+  .ke[data-schedule=open] .ke-feature .ke-trip-head:has(.ke-trip-region){grid-template-rows:auto auto 1fr}
+  .ke-feature .ke-trip-region{order:1}
+  /* Region names are links once open; in the row they read as plain words (a tap there opens the sheet). */
+  .ke .ke-feature .ke-trip-region .ke-route-link{background-size:100% var(--hair);transition:background-size .5s var(--ease-sheet),color .5s var(--ease-sheet)}
+  .ke:not([data-schedule=open]) .ke-feature .ke-trip-region:not(.ke-crossing) .ke-route-link{background-size:0 var(--hair);color:var(--ink-2)}
+  .ke:not([data-schedule=open]) .ke-feature .ke-crossing .ke-route-link{background-size:0 var(--hair)}
+  .ke-feature .ke-trip-region~.ke-trip-meta{order:2;align-self:stretch;min-height:0;overflow:hidden}
+  .ke-feature .ke-trip-meta{flex-wrap:nowrap;min-width:0}
+  /* Free dates: open, the row becomes the green free-dates card; its edge sits outside the row, so the text never moves. */
+  .ke .ke-feature-open{grid-template-columns:minmax(0,1fr);margin-inline:calc(var(--sp-3) * -1);padding-inline:var(--sp-3);border-radius:var(--r-lg)}
+  .ke[data-schedule=open] .ke-feature-open{background-color:var(--ok-bg)}
+  /* The list under the calendar does not repeat it; the bar already says how many trips the month has. */
+  .ke .ke-schedule-list [data-featured],.ke[data-feature] .ke-list-head{display:none}
   .ke-schedule-head{padding:var(--sp-3) var(--pad) 0}.ke-schedule h2,.ke .ke-collapse,.ke .ke-expand{display:none}
   .ke-menu-line{padding:var(--sp-3) var(--pad)}
   .ke-availability-controls{padding-top:var(--sp-3)}
@@ -407,7 +430,7 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
   .ke .ke-chip{min-height:40px}
   .ke .ke-calendar-arrow,.ke .ke-cal-toggle{min-height:var(--touch);height:var(--touch)}.ke .ke-calendar-arrow{width:var(--touch)}
 }
-@media(min-width:1024px){.ke-sheet-head{display:none}}
+@media(min-width:1024px){.ke-sheet-head,.ke-feature-slot{display:none}}
 
 /* ---- 2 Dec 2026: the month calendar is the panel's tool (owner: the month strip "is not enough"). Pattern ported from Airbnb's
    listing calendar (refs/): one month, month name left and drawn arrows right, plain day numbers on the owner's soft day blocks,
@@ -458,7 +481,7 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
   .ke .ke-zoom-btn{width:var(--touch);height:var(--touch)}.ke .ke-recentre{margin-top:0}
   .ke-nav{max-width:calc(100% - 32px - var(--touch) - 8px)}
   /* The sheet's third snap point: half the screen, map above, calendar below. iOS sheet curve (Vaul). */
-  .ke-schedule{transition:transform .5s cubic-bezier(.32,.72,0,1),visibility 0s}
+  .ke-schedule{transition:transform .5s var(--ease-sheet),visibility 0s}
   .ke[data-schedule=half] .ke-schedule{transform:translateY(calc(100% - var(--sheet-half,50%)))}
   /* Half sheet: the hidden part of the sheet becomes end padding, so the list's last button scrolls into view (Fable review 1). */
   .ke[data-schedule=half] .ke-schedule-scroll{padding-bottom:var(--sheet-hidden,0px)}

@@ -885,8 +885,7 @@ async function mountCharterMap(root,options={}) {
     </div>
     <aside class="ke-schedule" aria-labelledby="${titleId}">
       <div class="ke-sheet-head"><button type="button" class="ke-schedule-bar" aria-expanded="false"><span class="ke-schedule-bar-title"></span><span class="ke-schedule-bar-count"></span>${chevron}</button>
-        <a class="ke-expedition ke-expedition-peek" target="_blank" rel="noopener" hidden></a>
-        <button type="button" class="ke-peek-next" aria-label="Show the schedule" hidden></button></div>
+        <a class="ke-expedition ke-expedition-peek" target="_blank" rel="noopener" hidden></a></div>
       <div class="ke-schedule-scroll">
         <div class="ke-schedule-head">
           <h2 id="${titleId}">Indonesia</h2>
@@ -894,6 +893,7 @@ async function mountCharterMap(root,options={}) {
         </div>
         <p class="ke-menu-line"></p>
         <div class="ke-availability-controls"><div class="ke-when" role="group" aria-label="When"><div class="ke-when-list"></div></div>${filterChips(`${pickerId}-filters`)}</div>
+        <div class="ke-feature-slot"></div>
         <section class="ke-range" id="${pickerId}-cal" aria-label="Trips by month" hidden>${calendarFrame(`${pickerId}-days`,'<div class="ke-range-grid"></div>')}</section>
         <section class="ke-schedule-results" id="${pickerId}-results" aria-label="Trips"><div class="ke-schedule-list"></div></section>
       </div>
@@ -904,7 +904,7 @@ async function mountCharterMap(root,options={}) {
   const stage=$('.ke-stage'),geometry=$('.ke-geometry'),map=$('.ke-map'),menu=$('.ke-schedule');
   const regionToggle=$('.ke-region-toggle'),regionMenu=$('.ke-region-options'),regionOptions=[...root.querySelectorAll('[data-region-option]')];
   const nav=$('.ke-nav'),intro=$('.ke-intro'),status=$('.ke-sr[role=status]'),markersLayer=$('.ke-markers'),whenList=$('.ke-when-list'),calToggle=$('.ke-cal-toggle');
-  const boat=$('.ke-boat'),geoLayer=$('.ke-geo');
+  const boat=$('.ke-boat'),geoLayer=$('.ke-geo'),featureSlot=$('.ke-feature-slot');
 
   // The map fills the viewport; the site's fixed header floats over it. Its height keeps chrome and camera framing clear of it.
   function headerInset() {
@@ -930,7 +930,7 @@ async function mountCharterMap(root,options={}) {
   const halfSheet=()=>Math.round(stage.clientHeight*.5);
   function sheetVisible() {
     if(stage.clientWidth>PHONE_MAX)return 0;
-    const state=root.dataset.schedule;return state==='open'?menu.offsetHeight:state==='half'?halfSheet():$('.ke-sheet-head').offsetHeight;
+    const state=root.dataset.schedule;return state==='open'?menu.offsetHeight:state==='half'?halfSheet():peekHeight();
   }
   // The overview: the smallest zoom (the art covers the map's width) at which every region name finds a free side, clear of the
   // other names, pins, breadcrumb and zoom buttons and NAME_INSET inside the pane (owner image 10; 2 Dec: names piled up beside
@@ -1532,7 +1532,7 @@ async function mountCharterMap(root,options={}) {
   const contactHref=args=>escapeHTML(contactLink(contactUrl,args));
   // Sailing card, in MAP-LOGIC order: regions, dates, nights, booking type and state (never a rate: "Contact us for rates"),
   // Visits, ports with airports, then "About the expedition" and, on an available trip, the enquiry (prefilled dates, region, type).
-  function tripCard(t,id) {
+  function tripCard(t,id,feature=false) {
     const d=sailingDetails(t,{locations,regions}),home=lookup[d.regions[0]?.id];
     // Other regions are links that move the map there; the open region is plain text.
     const where=d.regions.map(r=>r.id===id?escapeHTML(r.name):`<button type="button" class="ke-route-link" data-go-region="${escapeHTML(r.id)}">${escapeHTML(r.name)}</button>`);
@@ -1547,11 +1547,11 @@ async function mountCharterMap(root,options={}) {
     const visits=[...new Set([...t.locations,...[d.embark,d.disembark].map(p=>p&&pinOfPort(p.name)).filter(Boolean)])];
     // A crossing names both ends in the enquiry, not just the region on screen (Jess).
     const where2=d.crossing?d.regions.map(r=>r.name).join(' and '):id?lookup[id].name:home?.name||'Indonesia';
-    return `<article class="ke-trip${match?' is-match':''}${d.state==='booked'?' is-booked':''}" data-visits="${escapeHTML(visits.join(' '))}" data-start="${t.start}" data-end="${t.end}">
+    return `<article class="ke-trip${feature?' ke-feature':''}${match?' is-match':''}${d.state==='booked'?' is-booked':''}" data-visits="${escapeHTML(visits.join(' '))}" data-start="${t.start}" data-end="${t.end}">
         <img src="${tripImage(t)}" alt="${escapeHTML(d.route)} expedition" loading="lazy">
         <div class="ke-trip-head">${d.crossing?`<p class="ke-trip-region ke-crossing">From ${where[0]} to ${where.at(-1)}</p>`:id?'':`<p class="ke-trip-region">${where.join(' · ')}</p>`}
           <h4>${escapeHTML(d.dates)}</h4>
-          <p class="ke-trip-meta"><span class="ke-nights">${escapeHTML(d.nightsLabel)}</span><span class="ke-status ${tone}">${escapeHTML(d.bookingLabel)}</span></p></div>
+          <p class="ke-trip-meta"><span class="ke-nights">${escapeHTML(d.nightsLabel)}</span><span class="ke-status ${tone}">${escapeHTML(feature?BOOKING_LABELS[d.booking]:d.bookingLabel)}</span></p></div>
         <div class="ke-trip-body">
           ${visitsLine||ports?`<dl class="ke-facts">${visitsLine}${ports}</dl>`:''}
           <div class="ke-trip-actions"><a class="ke-about" href="${escapeHTML(expeditionUrl(home))}" target="_blank" rel="noopener">About the expedition</a>
@@ -1640,7 +1640,9 @@ async function mountCharterMap(root,options={}) {
     const all=dated?summary.entries:summary.entries.filter(e=>e.kind==='sailing'),windows=summary.entries.filter(e=>e.kind==='open');
     // Picked dates already say the dates and carry the enquiry, so the free-dates card steps aside (Fable review 13).
     const listed=range.from?all.filter(e=>e.kind!=='open'):all;
-    peekNext(all.find(e=>e.kind==='open'||e.state==='available'));
+    // Phones: the month's next available entry, not the picked dates', so picking dates never moves the calendar under the finger.
+    const feature=(monthly?summaryFor({ids:idsOf(id),month:rangeMonth,...filters,showBooked}).entries:all).find(e=>e.kind==='open'||e.state==='available');
+    renderFeature(feature,id);
     if(!summary.entries.length)html+=emptyState(id,title);
     else{
       // All dates: the sailing count (free dates have their own entry at the end); a month or picked dates: the full headline.
@@ -1650,7 +1652,9 @@ async function mountCharterMap(root,options={}) {
       html+=listed.map(e=>{
         const bookedHead=e.state==='booked'&&!booking?(booking=true,last='',`<p class="ke-booked-h">Booked trips</p>`):'';
         const m=dated?'':monthName({year:+e.start.slice(0,4),month:+e.start.slice(5,7)-1}),head=bookedHead+(m&&m!==last?`<h3 class="ke-month-h">${m}</h3>`:'');
-        if(m)last=m;return head+(e.kind==='open'?openCard(e,id):tripCard(e.trip,id));}).join('');
+        if(m)last=m;const card=e.kind==='open'?openCard(e,id):tripCard(e.trip,id);
+        // The entry above the calendar is not repeated in the phone list (CSS hides [data-featured] there).
+        return head+(feature&&e.kind===feature.kind&&e.start===feature.start?card.replace('<article','<article data-featured'):card);}).join('');
       if(!dated&&windows.length)html+=`<div class="ke-day-note ke-open-sum"><p class="ke-day-note-title">${OPEN_ENTRY_TITLE}</p>
         <p>Kudanil Explorer is ${listed.length?'also ':''}free on ${windows.length===1?'one more set of dates':`${windows.length} more sets of dates`}${listed.length?' between and after these trips':''}.</p>
         <div class="ke-note-actions"><button type="button" class="ke-text-btn" data-show-month>See them month by month</button>
@@ -1659,22 +1663,26 @@ async function mountCharterMap(root,options={}) {
     if(booked)html+=`<button type="button" class="ke-booked-toggle" data-toggle-booked aria-pressed="${showBooked}">${showBooked?'Hide booked trips':`Show booked trips (${booked})`}</button>`;
     $('.ke-schedule-list').innerHTML=html;highlightVisits(null);
   }
-  // Phone sheet bar: the next open entry of the list rides in the bar, so the closed sheet already answers "what's open".
-  function peekNext(entry) {
-    const el=$('.ke-peek-next');el.disabled=false;
-    if(!entry){el.innerHTML='';el.hidden=true;}
-    // One row: the short date on one line, never wrapped, and under it what and where. "Available" is said once, by the bar
-    // above (owner, 2 Dec 2026: no repeated pill).
-    const row=(dates,line)=>`<span class="ke-peek-text"><b>${escapeHTML(dates)}</b><span class="ke-peek-sub"><span>${line}</span></span></span>`;
-    if(entry?.kind==='open')el.innerHTML=row(entry.dates,!placeId()&&lookup[entry.region]?escapeHTML(lookup[entry.region].name):`Private charter · from ${entry.minNights} nights`);
-    else if(entry){const d=sailingDetails(entry.trip,{locations,regions});
-      // Indonesia names the region; a region view (already named in the bar) gives nights and booking type.
-      el.innerHTML=`<img src="${tripImage(entry.trip)}" alt="" loading="lazy">`+row(d.dates,placeId()?`${d.nightsLabel} · ${BOOKING_LABELS[d.booking]}`:d.regions.map(r=>escapeHTML(r.name)).join(' to ')||'Indonesia');}
-    if(entry)el.hidden=false;
+  // Phones: the month's next available entry sits above the calendar at every snap point, one element (owner 3 Dec 2026: the
+  // row under the bar "flicked down" below the calendar on opening). Peek and half show its row; open unfolds the same card.
+  function renderFeature(entry,id) {
+    root.toggleAttribute('data-feature',Boolean(entry));
+    let html='';
+    if(entry?.kind==='open'){const sub=!placeId()&&lookup[entry.region]?escapeHTML(lookup[entry.region].name):`Private charter · from ${entry.minNights} nights`;
+      html=`<article class="ke-trip ke-feature ke-feature-open" data-start="${entry.start}" data-end="${entry.end}"><div class="ke-trip-head"><h4>${escapeHTML(entry.dates)}</h4><p class="ke-trip-meta"><span class="ke-nights">${sub}</span></p></div>
+        <div class="ke-trip-body">${range.from?'':`<div class="ke-trip-actions"><a class="ke-book" href="${contactHref(openEnquiry(entry,id))}" target="_blank" rel="noopener">Enquire about these dates</a></div>`}</div></article>`;}
+    else if(entry)html=tripCard(entry.trip,id,true);
+    // A re-render with the same entry keeps the element, so an unfold in flight is never cut (Back re-renders the menu).
+    if(html!==featureHtml){featureHtml=html;featureSlot.innerHTML=html;}
     syncPeek();
   }
+  let featureHtml='';
+  // Closed sheet height: the bar, plus the feature row without the parts that unfold (constant while they animate).
+  const unfolding=f=>[f.querySelector('.ke-trip-body'),f.querySelector('.ke-trip-region~.ke-trip-meta')].filter(Boolean);
+  const peekHeight=()=>{const f=featureSlot.firstElementChild;
+    return $('.ke-sheet-head').offsetHeight+(f?featureSlot.offsetHeight-unfolding(f).reduce((sum,e)=>sum+e.offsetHeight,0):0);};
   // The closed sheet shows exactly its bar; its height feeds the sheet offset and the map framing above it.
-  const syncPeek=()=>{root.style.setProperty('--sheet-peek',`${$('.ke-sheet-head').offsetHeight||56}px`);root.style.setProperty('--sheet-half',`${halfSheet()}px`);
+  const syncPeek=()=>{root.style.setProperty('--sheet-peek',`${peekHeight()||56}px`);root.style.setProperty('--sheet-half',`${halfSheet()}px`);
     root.style.setProperty('--sheet-hidden',`${Math.max(0,menu.offsetHeight-halfSheet())}px`);};
   function placeBoat() {
     // The boat shows today, the chosen departure, or the first of the month chosen on the strip (where she sails that month).
@@ -1713,6 +1721,7 @@ async function mountCharterMap(root,options={}) {
     root.dataset.schedule=state;lim=null;$('.ke-schedule-bar').setAttribute('aria-expanded',String(state!=='closed'));
     const content=$('.ke-schedule-scroll'),hidden=isPhone()&&state==='closed';
     if(hidden&&content.contains(document.activeElement))$('.ke-schedule-bar').focus({preventScroll:true});
+    if(hidden)content.scrollTop=0;
     content.inert=hidden;syncPeek();
   }
   // Phone sheet and browser Back (amendment E): opening the sheet pushes a history entry, so Back closes it first.
@@ -1724,7 +1733,8 @@ async function mountCharterMap(root,options={}) {
   }
   function closeSheet(then=null,to='closed') {
     setSheet(to);
-    if(history.state?.keSheet){afterPop=then;history.back();}else then?.();
+    // Our own pop only lowers the sheet: `afterPop` (even a no-op) stops popstate from re-entering the view.
+    if(history.state?.keSheet){afterPop=then||(()=>{});history.back();}else then?.();
   }
   // Any snap point; leaving 'open' pops its history entry, so Back keeps meaning "close the full sheet".
   const snapSheet=state=>state==='open'?openSheet():root.dataset.schedule==='open'?closeSheet(null,state):setSheet(state);
@@ -1785,10 +1795,13 @@ async function mountCharterMap(root,options={}) {
   const regionsOpenLine=()=>{const open=regions.filter(r=>regionState(r).open).map(r=>r.name);return open.length?`available in ${open.join(', ')}`:'nothing available';};
   on($('[data-action=world]'),'click',goWorld);
   on(window,'popstate',event=>{
-    const state=event.state||{};
-    if(state.keSheet&&isPhone())setSheet('open');else if(root.dataset.schedule==='open')setSheet(view==='region'?'half':'closed');
+    const state=event.state||{},closing=root.dataset.schedule==='open'&&!state.keSheet;
+    if(state.keSheet&&isPhone())setSheet('open');else if(closing)setSheet(view==='region'?'half':'closed');
     if(afterPop){const then=afterPop;afterPop=null;then();return;}
     const id=state.keRegion&&lookup[state.keRegion]?state.keRegion:hashRegion();
+    // Back (or the bar) that only lowers the full sheet keeps the destination and the map where they are (v1.4.2: it re-entered
+    // the region, dropping the destination and flying the map home).
+    if(closing&&(id||null)===(view==='region'?activeRegion:null))return;
     if(id)enterRegion(id,true);else exitWorld();
   });
   // With a destination selected the region crumb is the way back to the region; otherwise it opens the region switcher.
@@ -1816,9 +1829,9 @@ async function mountCharterMap(root,options={}) {
     if(event.target.closest('[data-clear-filters]')&&!menu.contains(event.target)){filters={booking:null,length:null};renderMenu();}},{capture:true});
   // One handler for the menu's links: region names, next month, clear dates.
   const scheduleList=$('.ke-schedule-list'),visitsOf=event=>event.target.closest?.('[data-visits]')?.dataset.visits.split(' ').filter(Boolean)||null;
-  on(scheduleList,'pointerover',event=>highlightVisits(visitsOf(event)));
-  on(scheduleList,'focusin',event=>highlightVisits(visitsOf(event)));
-  on(scheduleList,'pointerleave',event=>{if(event.pointerType!=='touch')highlightVisits(null);});
+  [scheduleList,featureSlot].forEach(list=>{on(list,'pointerover',event=>highlightVisits(visitsOf(event)));
+    on(list,'focusin',event=>highlightVisits(visitsOf(event)));
+    on(list,'pointerleave',event=>{if(event.pointerType!=='touch')highlightVisits(null);});});
   const setView=next=>{if(charterView===next)return;charterView=next;pickedDay=null;if(next==='all')range={from:null,to:null};else fitMonth();refreshMenu();};
   // Filters, the booked toggle and the view never move the map or change the month (rule 8); only the list re-renders.
   const relist=()=>{pickedDay=null;renderMenu();};
@@ -1856,11 +1869,22 @@ async function mountCharterMap(root,options={}) {
   });
   on($('.ke-range-grid'),'pointerleave',()=>paintBand($('.ke-range-grid'),...selection));
   on($('.ke-schedule-bar'),'click',()=>snapSheet(root.dataset.schedule==='half'?'open':'half'));
-  on($('.ke-peek-next'),'click',()=>openSheet());
+  // The feature row opens the sheet; once open, its links work. Closed, the row is inert, so its taps land on the sheet itself.
+  on(featureSlot,'click',event=>{if(isPhone()&&root.dataset.schedule!=='open'){event.preventDefault();event.stopPropagation();openSheet();}});
+  on(menu,'click',event=>{if(event.target===menu&&isPhone()&&root.dataset.schedule==='closed')openSheet();});
   // The sheet follows the finger 1:1 between its snap points (rubber band past either end); on release it settles on the snap
   // point nearest where the flick would carry it (Apple's projection), with the iOS sheet curve. The list scrolls instead when
   // the sheet is fully open and the finger goes up, or the list is not at its top.
   let swipe=null;
+  // Linked value: while the finger holds the sheet, the feature card unfolds with it between half and open (0 at half, 1 open),
+  // so a release never makes the calendar jump. `null` hands it back to the CSS states, which carry on from where it is.
+  function unfold(y) {
+    const f=featureSlot.firstElementChild;if(!f)return;const body=f.querySelector('.ke-trip-body'),head=f.querySelector('.ke-trip-head'),where=head.querySelector('.ke-trip-region');
+    if(y===null){[f,head,body].forEach(e=>{e.style.transition=e.style.gridTemplateRows='';});body.style.opacity=body.style.visibility='';return;}
+    const half=menu.offsetHeight-halfSheet(),p=Math.min(1,Math.max(0,(half-y)/half));
+    [f,head,body].forEach(e=>{e.style.transition='none';});f.style.gridTemplateRows=`auto ${p}fr`;if(where)head.style.gridTemplateRows=`auto auto ${p}fr`;
+    body.style.opacity=String(p);body.style.visibility='visible';
+  }
   const sheetY=()=>new DOMMatrix(getComputedStyle(menu).transform).m42;
   on(menu,'touchstart',event=>{if(!isPhone())return;
     swipe={y0:event.touches[0].clientY,head:Boolean(event.target.closest('.ke-sheet-head')),atTop:$('.ke-schedule-scroll').scrollTop<=0,state:root.dataset.schedule,base:sheetY(),moving:false,trail:[]};},{passive:true});
@@ -1869,15 +1893,15 @@ async function mountCharterMap(root,options={}) {
       if(!swipe.head&&swipe.state==='open'&&(dy<0||!swipe.atTop)){swipe=null;return;}
       swipe.moving=true;swipe.y0=y;menu.style.transition='none';}
     event.preventDefault();
-    const max=menu.offsetHeight-$('.ke-sheet-head').offsetHeight,raw=swipe.base+y-swipe.y0,over=raw<0?raw:raw>max?raw-max:0;
-    menu.style.transform=`translateY(${raw-over+rubberBand(over,menu.offsetHeight)}px)`;
+    const max=menu.offsetHeight-peekHeight(),raw=swipe.base+y-swipe.y0,over=raw<0?raw:raw>max?raw-max:0;
+    const y1=raw-over+rubberBand(over,menu.offsetHeight);menu.style.transform=`translateY(${y1}px)`;unfold(y1);
     swipe.trail=[...swipe.trail,{t:event.timeStamp,y}].filter(p=>event.timeStamp-p.t<100);},{passive:false});
   on(menu,'touchend',()=>{const s=swipe;swipe=null;if(!s?.moving)return;
     const t=s.trail,v=t.length>1?(t.at(-1).y-t[0].y)/Math.max(1,t.at(-1).t-t[0].t):0,landing=sheetY()+flingDistance(v,.99),h=menu.offsetHeight;
-    const snaps={open:0,half:h-halfSheet(),closed:h-$('.ke-sheet-head').offsetHeight};
+    const snaps={open:0,half:h-halfSheet(),closed:h-peekHeight()};
     const next=Object.keys(snaps).sort((a,b)=>Math.abs(snaps[a]-landing)-Math.abs(snaps[b]-landing))[0];
-    menu.style.transition='';menu.style.transform='';snapSheet(next);});
-  on(menu,'touchcancel',()=>{swipe=null;menu.style.transition='';menu.style.transform='';});
+    menu.style.transition='';menu.style.transform='';unfold(null);snapSheet(next);});
+  on(menu,'touchcancel',()=>{swipe=null;menu.style.transition='';menu.style.transform='';unfold(null);});
   // Desktop: collapse the sidebar to a tab and give the map the full width; the camera reframes to match.
   function setSidebar(open,focus=true) {
     root.dataset.sidebar=open?'open':'collapsed';
