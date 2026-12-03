@@ -288,7 +288,9 @@ function contactLink(base, {trip=null, destinationName, range=null, wish=null}) 
     ? `Hello, I'm interested in ${trip.type==='cabin'?'cabins on the':'the'} ${trip.dates} ${trip.type==='cabin'?'hosted expedition':'private charter'} in ${destinationName} (${displayName(trip.route)}, ${trip.nights} nights).${range?` My selected travel dates are ${range}.`:''}`
     : wish?`Hello, I'm interested in a private charter${range?` around ${range}`:''}, ideally in ${wish}.`
     : `Hello, I'm interested in a private charter in ${destinationName}${range?` around ${range}`:''}.`;
-  return `${base}${base.includes('?')?'&':'?'}${new URLSearchParams({interest,message})}`;
+  // src/region/trip/dates ride along for the /booking hidden fields and GA4 (booking_click, generate_lead).
+  const track=Object.entries({src:'schedule-map',region:wish||destinationName,trip:trip?displayName(trip.route):'',dates:trip?.dates||range||''}).filter(([,v])=>v);
+  return `${base}${base.includes('?')?'&':'?'}${new URLSearchParams([['interest',interest],['message',message],...track])}`;
 }
 // Where the yacht is on a given day. `voyages` are every trip (any status) with start, end and route;
 // `places` maps lowercase place names to map points. Mid-trip the boat sits along the route by days elapsed;
@@ -838,7 +840,7 @@ async function mountCharterMap(root,options={}) {
   let lim=null,fling=null,free=false;
   // Phones open on all of Indonesia, then one flight lands on the start view (Fable review 8); `opening` until it starts.
   let opening=false;
-  const canHover=matchMedia('(hover: hover)'),contactUrl=options.contactUrl||'https://www.kudanil.com/contact';
+  const canHover=matchMedia('(hover: hover)'),contactUrl=options.contactUrl||'https://www.kudanil.com/booking';
   // Quick dates the visitor picked (inclusive keys; none by default) and the month "By month" shows. Enquiries quote picked dates only.
   let range={from:null,to:null},rangeMonth=monthRange(trips,null).min;
   // List filters and the booked toggle belong to the visitor, not the place: they survive region changes like the month.
@@ -1231,6 +1233,12 @@ async function mountCharterMap(root,options={}) {
   on(stage,'pointerup',endPointer);on(stage,'pointercancel',endPointer);
   // The tap that ends a drag is not a click on whatever pin sits under the finger.
   on(root,'click',event=>{if(performance.now()-quietClick<120&&stage.contains(event.target)){event.preventDefault();event.stopPropagation();}},{capture:true});
+  // GA4 via GTM-N9CQBNCD: one event per enquiry click, with the same context the /booking form carries.
+  on(root,'click',event=>{
+    const a=event.target.closest('a[href*="/booking?"]');if(!a)return;
+    const q=new URL(a.href,location.href).searchParams;
+    (window.dataLayer=window.dataLayer||[]).push({event:'booking_click',lead_source:q.get('src')||'schedule-map',region:q.get('region')||'',trip:q.get('trip')||'',dates:q.get('dates')||'',trip_type:q.get('interest')||'',cta:a.textContent.trim()});
+  });
   // Mouse only: a touch double-tap is caught above (browsers also send dblclick for it, which would zoom twice).
   on(stage,'dblclick',event=>{if(calibrate||lastPointer==='touch'||event.target.closest('.ke-marker,.ke-zoom'))return;const r=stage.getBoundingClientRect();zoomBy(2,{x:event.clientX-r.left,y:event.clientY-r.top});});
   // Desktop: the wheel scrolls the page; ctrl/cmd + wheel (a trackpad pinch arrives as one) zooms the map at the pointer.
@@ -2024,7 +2032,7 @@ function mountKudanilFromWebflow({root=document.querySelector('[data-ke-map-root
   if(typeof mount!=='function')throw new Error('Kudanil map bundle is not loaded.');
   const scope=root.closest('[data-barba="container"]')||document,locations=readLocations(scope);
   // Destinations come from the component unless the page also renders the Charter Locations list.
-  return mount(root,{...(locations.length?{locations}:{}),trips:readTrips(scope),voyages:readVoyages(scope),movements:readMovements(scope),drydocks:readDrydocks(scope),regions:regionsFromLocations(),mapUrl,cloudUrl,contactUrl:'/contact',embedded:true});
+  return mount(root,{...(locations.length?{locations}:{}),trips:readTrips(scope),voyages:readVoyages(scope),movements:readMovements(scope),drydocks:readDrydocks(scope),regions:regionsFromLocations(),mapUrl,cloudUrl,contactUrl:'/booking',embedded:true});
 }
 
 // Mount on direct load and after each Barba page transition; tear down before leaving so listeners do not leak.
