@@ -1,3 +1,6 @@
+
+
+
 /* Kudanil schedule map. Design system: revisions/2026-11-23-owners-investors/DESIGN-PLAN.md and KNOWLEDGE/design-system.md.
    --u is kudanil.com's fluid rem (10px from 1920 up, 430 canvas on phones), scoped so the component scales like the site. */
 .ke{--u:clamp(6.8px,.5208333vw,10px);
@@ -5,8 +8,8 @@
   --navy:#003357;--navy-10:#0033571a;--navy-20:#00335733;--navy-40:#00335766;--navy-60:#00335799;--ink-2:#33536d;--cream:#f2ebe3;--brown-20:#e6d9cd;--brown-80:#846845;--bronze-ink:#725a3b;--white:#fff;--panel:#fff;--line:var(--navy-10);
   /* Day and sailing states: soft tint + dark text of the same hue (every pair 4.5:1 or better, see design-system.md). */
   --ok-bg:#dcede3;--ok:#24563a;--ok-mark:#8cc2a5;--busy-bg:#f7e3df;--busy:#873529;--busy-mark:#e2a59c;--req-bg:#f2ebe1;--req:#5f4b31;--req-mark:#d3bf9f;
-  /* Type: 12 micro, 13 body (owner rule: one body size), 16 card date, period and panel titles in Deck. */
-  --fs-micro:12px;--fs:13px;--fs-card:16px;--fs-period:max(18px,calc(var(--u) * 2));--fs-title:max(22px,calc(var(--u) * 2.6));
+  /* Type: 13 micro and body (owner 3 Dec 2026: nothing under 13px), 16 card date, period and panel titles in Deck. */
+  --fs-micro:13px;--fs:13px;--fs-card:16px;--fs-period:max(18px,calc(var(--u) * 2));--fs-title:max(22px,calc(var(--u) * 2.6));
   --deck:'Forma DJR Deck',Arial,sans-serif;--micro:'Forma DJR Micro',Arial,sans-serif;
   /* Spacing: 4, 8, 12, 16, 24, 32. */
   --sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:max(20px,calc(var(--u) * 2.4));--sp-6:max(28px,calc(var(--u) * 3.2));--pad:max(18px,calc(var(--u) * 2.4));
@@ -43,6 +46,7 @@
 .ke .ke-expedition,.ke .ke-book{border-color:var(--navy);background:var(--navy);color:var(--white)}
 .ke .ke-text-btn,.ke .ke-day-note-link,.ke .ke-clear-range,.ke .ke-route-link{display:inline;padding:0 0 2px;border:0;background:linear-gradient(currentColor,currentColor) 0 100%/100% var(--hair) no-repeat;color:var(--navy);font:500 var(--fs)/1.35 var(--micro);text-align:left;text-decoration:none;cursor:pointer}
 .ke .ke-route-link{font-weight:400;background-image:linear-gradient(var(--navy-40),var(--navy-40))}
+.ke .ke-next-title .ke-route-link{font:inherit}
 /* Site `.btn-txt-wrap`: the label rolls up to an identical copy on hover. Forma's caps overshoot a 1em line box, so the copy waits .35em below. */
 .ke-flip{position:relative;display:block;overflow:hidden;--flip-gap:.35em}
 .ke-flip-txt{display:block;transition:transform .2s var(--ease-out)}.ke-flip-txt+.ke-flip-txt{position:absolute;left:0;right:0;top:calc(100% + var(--flip-gap))}
@@ -147,10 +151,13 @@
 .ke-intro h1{font-size:clamp(28px,min(3.8vw,6.4vh),54px);line-height:1;letter-spacing:-.01em}
 
 /* ---- Boat: one navy silhouette, faces its direction of travel, three wake rings; caption says who and when. ---- */
-.ke-boat{position:absolute;z-index:var(--layer-markers);left:0;top:0;width:0;height:0;pointer-events:none}
+.ke-boat{position:absolute;z-index:var(--layer-markers);left:0;top:0;width:0;height:0;pointer-events:none;transition:opacity .2s var(--ease-out),visibility 0s}
+.ke-boat[data-under]{opacity:0;visibility:hidden;transition:opacity .15s ease-out,visibility 0s .15s}
 .ke-boat-face{position:absolute;left:calc(var(--boat-w) / -2);bottom:calc(var(--boat-w) * -.18);display:block;width:var(--boat-w);transition:transform .6s var(--ease-out)}
 .ke-boat[data-docked] .ke-boat-face{left:calc(var(--pin) / 2 + 4px);bottom:calc(var(--boat-w) * -.24)}
 .ke-boat[data-docked][data-dock-side=left] .ke-boat-face{left:calc(var(--pin) / -2 - 4px - var(--boat-w))}
+.ke-boat[data-docked][data-dock-side=below] .ke-boat-face{left:calc(var(--boat-w) / -2);bottom:auto;top:calc(var(--pin) / 2 + 4px)}
+.ke-boat[data-docked][data-dock-side=above] .ke-boat-face{left:calc(var(--boat-w) / -2);bottom:calc(var(--pin) / 2 + 4px)}
 .ke-boat[data-heading=west] .ke-boat-face{transform:scaleX(-1)}
 .ke-boat-hull{position:relative;display:block;width:100%;height:auto;color:var(--navy);filter:drop-shadow(0 2px 3px rgba(0,51,87,.2))}
 .ke-boat-wake{position:absolute;left:50%;top:90%;width:0;height:0}
@@ -219,11 +226,13 @@
 
 /* ---- Day grid (panel calendar and quick dates). Lead with what is available (owner, 2 Dec 2026): available days are green
    blocks that join into one block, across week rows too (square where the block runs on, rounded only at its real ends);
-   every other day is a plain muted number. The key names green only. ---- */
-.ke-legend{display:flex;flex-wrap:wrap;gap:var(--sp-1) var(--sp-4);margin-bottom:var(--sp-3);color:var(--ink-2);font-size:var(--fs-micro)}
-.ke-legend span{display:flex;align-items:center;gap:6px}
-.ke-legend i{display:inline-block;width:14px;height:10px;border-radius:2px}
-.ke-legend .available{background:var(--ok-bg);box-shadow:inset 0 0 0 1px var(--ok-mark)}
+   every other future day is "Inquiry only" (owner 3 Dec 2026: an invitation, never a closed door): sand-ink number with a
+   dotted bronze underline, still a button. Past days stay plain. The key under the grid shows one sample day of each. ---- */
+.ke-legend{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-5);margin-top:var(--sp-2);color:var(--ink-2);font-size:var(--fs-micro)}
+.ke-legend span{display:flex;align-items:center;gap:var(--sp-2)}
+.ke-legend i{display:grid;place-items:center;width:26px;height:22px;border-radius:6px;font:inherit;font-size:13px;font-style:normal;font-variant-numeric:tabular-nums}
+.ke-legend .available{background:var(--ok-bg);color:var(--ok)}
+.ke-legend .inquiry,.ke .ke-rday.inquiry>span{color:var(--req);text-decoration:underline dotted var(--brown-80) 1.5px;text-underline-offset:4px}
 .ke-range-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
 .ke-weekday{color:var(--ink-2);font-size:var(--fs-micro);line-height:24px;text-align:center}
 .ke .ke-rday,.ke .ke-rday-pad{display:grid;height:40px}
@@ -234,7 +243,6 @@
 .ke .ke-rday.run-r>span{margin-right:0;border-top-right-radius:0;border-bottom-right-radius:0}
 .ke .ke-rday.available>span{background:var(--ok-bg);color:var(--ok)}
 /* Muted, still 4.5:1 on white (#5a7186). */
-.ke .ke-rday.muted>span{color:#5a7186}
 .ke .ke-rday.past>span,.ke .ke-rday:disabled>span{background:transparent;color:var(--navy-20)}
 .ke .ke-rday.is-today>span{font-weight:600}
 /* The selection band (owner: navy outline, one flow across the weeks): every band day draws the line above it, a band day with
@@ -242,7 +250,7 @@
    and last day are solid navy caps that fill the cell, rounded on their outer side only. */
 .ke .ke-rday.in-band{box-shadow:inset 0 1.5px 0 var(--navy)}
 .ke .ke-rday.in-band.band-floor{box-shadow:inset 0 1.5px 0 var(--navy),inset 0 -1.5px 0 var(--navy)}
-.ke .ke-rday:is(.band-start,.band-end)>span{margin:0;border-radius:8px;background:var(--navy);color:var(--white);font-weight:600}
+.ke .ke-rday:is(.band-start,.band-end)>span{margin:0;border-radius:8px;background:var(--navy);color:var(--white);font-weight:600;text-decoration:none}
 .ke .ke-rday.band-start:not(.band-end)>span{border-radius:8px 0 0 8px}
 .ke .ke-rday.band-end:not(.band-start)>span{border-radius:0 8px 8px 0}
 button.ke-rday:active:not(:disabled)>span{scale:.94}
@@ -267,7 +275,7 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
 .ke .ke-month-h{margin-top:var(--sp-5);padding-bottom:var(--sp-2);border-bottom:var(--hair) solid var(--line);color:var(--ink-2);font:500 var(--fs-micro)/1.2 var(--micro);letter-spacing:.08em}
 .ke .ke-month-h+.ke-trip,.ke .ke-list-head+.ke-trip,.ke .ke-booked-h+.ke-trip,.ke .ke-open+.ke-trip{border-top:0}
 /* Sailing card: picture beside where, dates (the headline), nights and state; facts and the two actions run the full width. */
-.ke-trip{display:grid;grid-template-columns:96px minmax(0,1fr);gap:var(--sp-3) var(--sp-4);align-items:start;padding:var(--sp-5) 0;border-top:var(--hair) solid var(--line);transition:background-color .3s var(--ease-out)}
+.ke-trip{display:grid;grid-template-columns:var(--thumb,96px) minmax(0,1fr);gap:var(--sp-3) var(--sp-4);align-items:start;padding:var(--sp-5) 0;border-top:var(--hair) solid var(--line);transition:background-color .3s var(--ease-out)}
 .ke-trip img{display:block;width:100%;height:auto;aspect-ratio:3/2;object-fit:cover;border-radius:var(--r);background:var(--brown-20);color:transparent}
 .ke-trip-head{display:grid;justify-items:start;gap:4px;min-width:0}
 .ke-trip-region{color:var(--ink-2)}
@@ -307,13 +315,21 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
 .ke .ke-trip.is-booked .ke-trip-actions{grid-template-columns:auto;justify-content:start}
 .ke .ke-booked-h+.ke-month-h{margin-top:var(--sp-3)}
 
+/* ---- Short laptops (owner 3 Dec 2026, image 29: "too big, they would have to scroll too much"): the panel steps down with the
+   viewport height from 860px (1536x864) to 720px (1280x720) and below: titles, card spacing, thumbnail, panel width. Floors keep
+   the system: text 13px, buttons and days 40px+ (touch tokens untouched). ---- */
+@media(min-width:1024px) and (max-height:860px){
+  .ke{--fs-title:clamp(19px,2.9vh,24px);--fs-period:clamp(17px,2.4vh,20px);--fs-card:15px;--sp-5:clamp(12px,2vh,20px);--sp-6:clamp(16px,2.8vh,28px);--pad:clamp(16px,2.3vh,20px);
+    --thumb:clamp(72px,10.4vh,96px);--drawer-width:clamp(340px,calc(var(--u) * 46),480px)}
+}
 /* ---- Press, hover (fine pointers only), reduced motion. ---- */
 .ke .ke-btn:active,.ke .ke-expedition:active,.ke .ke-book:active,.ke .ke-about:active,.ke .ke-chip:active,.ke .ke-filters-toggle:active,.ke .ke-cal-toggle:active,.ke .ke-calendar-arrow:active:not(:disabled),
 .ke .ke-collapse:active,.ke .ke-expand:active,.ke .ke-when-chip:active,.ke .ke-region-option:active{transform:scale(.97)}
 @media(hover:hover) and (pointer:fine){
   .ke .ke-btn:hover,.ke .ke-about:hover{background:var(--navy);border-color:var(--navy);color:var(--white)}
   .ke-btn:hover .ke-flip-txt{transform:translateY(calc(-100% - var(--flip-gap)))}
-  .ke .ke-expedition:hover,.ke .ke-book:hover{background:#042741}
+  .ke .ke-book:hover{background:#042741}
+  .ke .ke-expedition:hover{color:var(--ink-2)}
   .ke-marker:hover .ke-pin{border-color:var(--brown-80);color:var(--cream);box-shadow:rgba(132,104,69,.5) 0 calc(var(--u) * 1.5) calc(var(--u) * 2)}
   .ke-marker:hover .ke-pin::before{clip-path:circle(75% at 50% 50%)}
   .ke .ke-crumb:not([aria-current]):hover,.ke .ke-region-option:not([aria-current]):hover,.ke .ke-calendar-arrow:hover:not(:disabled){background:var(--cream)}
@@ -328,7 +344,6 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
   .ke .ke-range-grid button.ke-rday:not(:disabled):not(.band-start):not(.band-end):hover>span{border-radius:6px;box-shadow:inset 0 0 0 1px var(--navy)}
 }
 .ke[data-input=key] *{transition:none!important}
-@media(prefers-reduced-motion:reduce){.ke *{animation:none!important;transition:none!important}}
 
 /* ---- Short desktop panes (laptops at high OS scaling). ---- */
 @media(min-width:1024px) and (max-height:820px){
@@ -402,7 +417,6 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
 .ke-calendar-body{padding:var(--sp-2) 0 0}
 .ke .ke-rday,.ke .ke-rday-pad{height:40px}
 .ke .ke-rday{font-size:14px}
-.ke .ke-legend{margin:0 auto 0 var(--sp-3)}
 .ke .ke-range .ke-month{margin-right:0}
 /* Empty month and free windows: green like their days, one solid button that cannot be missed (meeting 24 Nov). */
 .ke .ke-open{margin:var(--sp-3) 0;padding:var(--sp-5) var(--sp-4) var(--sp-4);border-radius:var(--r-lg);background:var(--ok-bg)}
