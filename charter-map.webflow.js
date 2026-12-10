@@ -530,7 +530,9 @@ const OPEN_ENTRY_TITLE='Available for private charter';
 // The one button of an empty month or a free window (meeting 24 Nov 2026: obvious, replaces "No charters").
 const GET_IN_TOUCH='Get in touch to plan your next adventure';
 
-const displayName=text=>DISPLAY_NAMES.reduce((out,[pattern,name])=>out.replace(pattern,name),String(text??''));
+// Route and stops text is a list of place names: capital first letters whatever staff typed (owner rule; CMS had "sorong, kaimana").
+const displayName=text=>DISPLAY_NAMES.reduce((out,[pattern,name])=>out.replace(pattern,name),String(text??''))
+  .replace(/(?<![\p{L}\d'’])(?!(?:and|or|of|the|to|via)\b)\p{Ll}/gu,c=>c.toUpperCase());
 // "Sorong - Kaimana" splits on the dash; "Kupang Alor Banda Neira Ambon" (no dash) takes the first and last known port.
 function routePorts(route) {
   const text=displayName(route).trim(),parts=text.split(/\s+[-–—]\s+/).filter(Boolean);
@@ -557,13 +559,17 @@ function sailingDetails(trip, {locations=[], regions=[]}={}) {
   const order=[...trip.locations].sort((a,b)=>at(a)-at(b)),first=r=>Math.min(...r.members.map(m=>order.indexOf(m)).filter(i=>i>=0));
   const inRegions=regions.filter(r=>r.members.some(m=>trip.locations.includes(m))).sort((a,b)=>first(a)-first(b)).map(({id,name})=>({id,name}));
   const visits=order.map(id=>locations.find(l=>l.id===id)).filter(Boolean).map(({id,name})=>({id,name}));
+  // No Visits line when it only names the trip's own ports (the Ports row already says them).
+  const portNames=new Set([embark,disembark].flatMap(p=>String(p??'').toLowerCase().split(/\s*\/\s*|\s+or\s+/)).filter(Boolean));
+  const visitsText=displayName(trip.stops)||visits.map(v=>v.name).join(', ');
+  const visitsLabel=visitsText.toLowerCase().split(/\s*(?:,|&|\band\b)\s*/).filter(Boolean).every(p=>portNames.has(p))?null:visitsText;
   return {id:trip.id,start:trip.start,end:trip.end,dates:trip.dates,nights,
     // Private charters are flexible from the region's minimum (Kudanil, 24 Nov 2026); cabins and crossings keep their fixed nights.
     nightsLabel:booking==='charter'&&state==='available'&&inRegions.length<2?`From ${tripMinNights(trip,regions)} nights`:`${nights} ${nights===1?'night':'nights'}`,
     booking,state,bookingLabel:state==='booked'?'Booked':`${BOOKING_LABELS[booking]} · Available`,
     regions:inRegions,crossing:inRegions.length>1?`From ${inRegions[0].name} to ${inRegions.at(-1).name}`:null,
     // The card's Visits line is the CMS stops text (route order, complete: "Telos & Banyak Islands"); `visits` light the map.
-    visits,visitsLabel:displayName(trip.stops)||visits.map(v=>v.name).join(', '),
+    visits,visitsLabel,
     embark:port(embark),disembark:port(disembark),
     route:displayName(trip.route),stops:displayName(trip.stops),activity:trip.activity,img:trip.img,trip};
 }
