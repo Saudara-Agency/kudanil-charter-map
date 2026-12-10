@@ -1734,9 +1734,11 @@ async function mountCharterMap(root,options={}) {
   function renderFeature(entry,id) {
     root.toggleAttribute('data-feature',Boolean(entry));
     let html='';
+    // Its enquiry stays while dates are picked, like a trip card's: the card never follows the picked dates, and dropping the
+    // line moved the calendar under the finger (owner item 15; staging, a free window first).
     if(entry?.kind==='open'){const sub=!placeId()&&lookup[entry.region]?escapeHTML(lookup[entry.region].name):`Private charter · from ${entry.minNights} nights`;
       html=`<article class="ke-trip ke-feature ke-feature-open" data-start="${entry.start}" data-end="${entry.end}"><div class="ke-trip-head"><h4>${escapeHTML(entry.dates)}</h4><p class="ke-trip-meta"><span class="ke-nights">${sub}</span></p></div>
-        <div class="ke-trip-body">${range.from?'':`<div class="ke-trip-actions"><a class="ke-book" href="${contactHref(openEnquiry(entry,id))}" target="_blank" rel="noopener">Enquire about these dates</a></div>`}</div></article>`;}
+        <div class="ke-trip-body"><div class="ke-trip-actions"><a class="ke-book" href="${contactHref(openEnquiry(entry,id))}" target="_blank" rel="noopener">Enquire about these dates</a></div></div></article>`;}
     else if(entry)html=tripCard(entry.trip,id,true);
     // A re-render with the same entry keeps the element, so an unfold in flight is never cut (Back re-renders the menu).
     if(html!==featureHtml){featureHtml=html;featureSlot.innerHTML=html;}
