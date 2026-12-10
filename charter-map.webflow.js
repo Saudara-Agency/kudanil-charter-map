@@ -1634,10 +1634,14 @@ async function mountCharterMap(root,options={}) {
   // After a first tap: one quiet line with that day's state (only when it is not available) and the minimum stay.
   const pickPort=()=>pickedDay&&windowPort(freeWindow(pickedDay,dateKey(),{trips,...dayInfo}));
   const minStay=()=>minNightsFor(idsOf(placeId()),regions,pickPort());
+  // A tapped red day is only read, never a first day (owner item 14, 10 Dec 2026): it names its trip and the reservations team.
+  const pickedBooked=()=>Boolean(pickedDay)&&dayStatus(trips,idsOf(placeId()),pickedDay,dateKey(),calInfo())==='booked';
   // A refused last day (shorter than stayMinimum) names the rule it broke in the caption, then clears.
   let refused=null;
   function dayCaption(id,key) {
-    const status=dayStatus(trips,idsOf(id),key,dateKey(),calInfo()),state=status==='booked'?`. ${bookedLine(heldBy(trips,idsOf(id),key,calInfo()))}`:status==='available'||status==='open'?'':` is ${dayWords[status]}`;
+    const status=dayStatus(trips,idsOf(id),key,dateKey(),calInfo());
+    if(status==='booked')return `<p class="ke-day-caption"><span role="status">${escapeHTML(`${fullDate(key)}. ${bookedLine(heldBy(trips,idsOf(id),key,calInfo()))}.`)}</span> <a class="ke-day-note-link" href="${contactHref({destinationName:id?lookup[id].name:'Indonesia',range:fullDate(key)})}" target="_blank" rel="noopener">Contact reservations</a></p>`;
+    const state=status==='available'||status==='open'?'':` is ${dayWords[status]}`;
     const rule=!refused?`Choose your last day (minimum ${minStay()} nights).`:`${refused.festive===14?'Over Christmas and New Year the minimum stay is 14 nights':refused.festive?`Over Christmas or New Year the minimum stay is ${refused.nights} nights`:`The minimum stay is ${refused.nights} nights`}. Choose a later last day.`;
     return `<p class="ke-day-caption" role="status">${escapeHTML(fullDate(key)+state)}. ${rule}</p>`;
   }
@@ -1915,18 +1919,19 @@ async function mountCharterMap(root,options={}) {
   // the enquiry then carry those dates), any other tap starts again from that day.
   // A last day the tap accepts: at least the place's minimum stay after the first day. The hover preview asks the same question.
   const stayRule=key=>stayMinimum(pickedDay,key,idsOf(placeId()),regions,pickPort());
-  const endsStay=key=>Boolean(pickedDay&&!range.from&&key>pickedDay&&(Date.parse(key)-Date.parse(pickedDay))/864e5>=stayRule(key).nights);
+  const startsStay=()=>Boolean(pickedDay&&!range.from&&!pickedBooked());
+  const endsStay=key=>startsStay()&&key>pickedDay&&(Date.parse(key)-Date.parse(pickedDay))/864e5>=stayRule(key).nights;
   on($('.ke-range-grid'),'click',event=>{
     const day=event.target.closest('[data-day]');if(!day)return;const key=day.dataset.day;
     if(endsStay(key))setRange(pickedDay,key,true,true);
-    else if(pickedDay&&!range.from&&key>pickedDay){refused=stayRule(key);renderMenu();status.textContent=`Minimum stay: ${refused.nights} nights`;refused=null;}
+    else if(startsStay()&&key>pickedDay){refused=stayRule(key);renderMenu();status.textContent=`Minimum stay: ${refused.nights} nights`;refused=null;}
     else{if(range.from)range={from:null,to:null};pickedDay=pickedDay===key?null:key;renderMenu();}
     $('.ke-range-grid').querySelector(`[data-day="${key}"]`)?.focus({preventScroll:true});
   });
   // After a departure tap, hovering a day the tap would accept previews the stay with the band the picked dates will wear;
   // a day short of the minimum stay shows only the first day (2 Dec: the preview drew stays a tap refuses).
   on($('.ke-range-grid'),'pointerover',event=>{
-    if(!pickedDay||range.from)return;const key=event.target.closest('[data-day]')?.dataset.day;
+    if(!startsStay())return;const key=event.target.closest('[data-day]')?.dataset.day;
     paintBand($('.ke-range-grid'),...(key&&endsStay(key)?[pickedDay,key]:selection));
   });
   on($('.ke-range-grid'),'pointerleave',()=>paintBand($('.ke-range-grid'),...selection));

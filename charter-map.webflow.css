@@ -261,6 +261,7 @@
 button.ke-rday:active:not(:disabled)>span{scale:.94}
 /* After a first tap: one quiet line (the day's state if it is not available, and the minimum stay). */
 .ke .ke-day-caption{margin:0 0 var(--sp-6);color:var(--ink-2);font-size:var(--fs-micro);line-height:1.45}
+.ke .ke-day-caption .ke-day-note-link{white-space:nowrap}
 /* Picked dates: the dates and nights, Clear, and the enquiry carrying them. */
 .ke-dates{display:grid;gap:var(--sp-3);margin-bottom:var(--sp-4)}
 .ke .ke-dates .ke-dates-line{margin:0}
