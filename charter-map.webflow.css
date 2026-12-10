@@ -1,6 +1,3 @@
-
-
-
 /* Kudanil schedule map. Design system: revisions/2026-11-23-owners-investors/DESIGN-PLAN.md and KNOWLEDGE/design-system.md.
    --u is kudanil.com's fluid rem (10px from 1920 up, 430 canvas on phones), scoped so the component scales like the site. */
 .ke{--u:clamp(6.8px,.5208333vw,10px);
@@ -171,7 +168,8 @@
   transition:transform .45s var(--ease),visibility 0s}
 .ke[data-sidebar=collapsed] .ke-schedule{transform:translateX(100%);visibility:hidden;transition:transform .32s var(--ease),visibility 0s .32s}
 .ke-schedule-bar{display:none}
-.ke-schedule-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+/* A gutter kept for the scrollbar, so opening booked trips (the list starts to scroll) never narrows the panel (owner item 13). */
+.ke-schedule-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
 .ke-schedule-head{position:sticky;z-index:3;top:0;display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3);padding:var(--sp-5) var(--pad) var(--sp-3);background:var(--panel)}
 .ke-schedule h2{font-size:var(--fs-title);line-height:1.1}
 .ke .ke-collapse{flex:none;display:grid;place-items:center;width:var(--ctl);height:var(--ctl);padding:0;border:var(--hair) solid var(--navy-20);border-radius:var(--r);background:var(--panel);color:var(--navy);transition:background-color var(--dur) var(--ease-out),color var(--dur) var(--ease-out),transform .16s var(--ease-out)}
@@ -315,14 +313,15 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
 .ke-note-actions{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp-2) var(--sp-5);margin-top:var(--sp-3)}
 .ke .ke-day-note .ke-text-btn{max-width:100%;white-space:normal}
 .ke .ke-schedule-list>.ke-open-sum{margin:var(--sp-5) 0 0}
-/* Booked sailings: hidden by default; one fixed place, the last row of the list. */
+/* Booked sailings: hidden by default. The toggle heads its own row after the available list and the cards unfold below it,
+   so it never moves when they open or close (owner item 12, 10 Dec 2026). */
 /* A quiet text control, left aligned, 44px tall (Fable review 12); the heading wears the available heading's style. */
-.ke .ke-booked-toggle{display:flex;align-items:center;min-height:var(--touch);margin-top:var(--sp-4);padding:0;border:0;background:transparent;color:var(--navy);font:500 var(--fs)/1 var(--micro);
+.ke .ke-booked-toggle{display:flex;align-items:center;min-height:var(--touch);padding:0;border:0;background:transparent;color:var(--navy);font:500 var(--fs)/1 var(--micro);
   text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:var(--hair);transition:color var(--dur) var(--ease-out)}
-.ke .ke-booked-h{margin-top:var(--sp-6);padding-top:var(--sp-4);border-top:var(--hair) solid var(--navy-40);color:var(--navy);font:500 var(--fs)/1.45 var(--micro)}
+.ke .ke-booked-h{margin-top:var(--sp-6);padding-top:var(--sp-2);border-top:var(--hair) solid var(--navy-40);color:var(--navy);font:500 var(--fs)/1.45 var(--micro)}
 .ke .ke-trip.is-booked .ke-trip-actions{grid-template-columns:auto;justify-content:start}
 .ke .ke-booked-h+.ke-month-h{margin-top:var(--sp-3)}
-
+.ke .ke-booked-h .ke-booked-toggle{margin-top:0}
 /* ---- Short laptops (owner 3 Dec 2026, image 29: "too big, they would have to scroll too much"): the panel steps down with the
    viewport height from 860px (1536x864) to 720px (1280x720) and below: titles, card spacing, thumbnail, panel width. Floors keep
    the system: text 13px, buttons and days 40px+ (touch tokens untouched). ---- */

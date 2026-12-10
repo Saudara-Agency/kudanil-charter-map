@@ -148,15 +148,19 @@ const FESTIVE_NIGHTS={one:7,both:14};
 const festiveDays=(start,end)=>{let n=0;for(let y=+start.slice(0,4);y<=+end.slice(0,4);y++)
   n+=[`${y}-12-25`,`${y}-01-01`].filter(k=>k>=start&&k<=end).length;return n;};
 const festiveMinimum=(start,end)=>{const n=festiveDays(start,end);return n>=2?FESTIVE_NIGHTS.both:n?FESTIVE_NIGHTS.one:0;};
-const regionMinNights=id=>{const n=MIN_NIGHTS_RULES.filter(r=>r.region===id).map(r=>r.nights);return n.length?Math.min(...n):MIN_NIGHTS_DEFAULT;};
+// `port`: where the boat starts a free window. A rule tied to a route (Labuan Bajo 4) only counts when the boat is at that port
+// (owner item 11, 10 Dec 2026: 4-9 Apr 2027 at Kupang is 5 nights, not a Labuan Bajo trip, so it is not sellable).
+const regionMinNights=(id,port=null)=>{const n=MIN_NIGHTS_RULES.filter(r=>r.region===id&&!(port&&r.route&&!r.route.test(port))).map(r=>r.nights);return n.length?Math.min(...n):MIN_NIGHTS_DEFAULT;};
 const regionsAt=(place,regions)=>regions.filter(r=>r.members.some(m=>(Array.isArray(place)?place:[place]).includes(m)));
 // The smallest minimum for a place (a destination id or a region's members); the default without regions.
-const minNightsFor=(place, regions=[])=>{const ids=place==null?[]:regionsAt(place,regions).map(r=>r.id);
-  return ids.length?Math.min(...ids.map(regionMinNights)):MIN_NIGHTS_DEFAULT;};
+const minNightsFor=(place, regions=[], port=null)=>{const ids=place==null?[]:regionsAt(place,regions).map(r=>r.id);
+  return ids.length?Math.min(...ids.map(id=>regionMinNights(id,port))):MIN_NIGHTS_DEFAULT;};
+// Where the boat is when a free window starts: the port the voyage before it ends at, else where the next one leaves from.
+const windowPort=win=>routePorts(win.before?.route??'').disembark||routePorts(win.after?.route??'').embark||null;
 // The minimum stay for dates a guest picks: the place's minimum, raised over Christmas or New Year (FESTIVE_NIGHTS). Free
 // windows show the place's minimum only; the festive rule is judged on the picked dates (Fable review 5, 2 Dec 2026).
-function stayMinimum(from, to, place, regions=[]) {
-  const base=minNightsFor(place,regions),festive=festiveMinimum(from,to);
+function stayMinimum(from, to, place, regions=[], port=null) {
+  const base=minNightsFor(place,regions,port),festive=festiveMinimum(from,to);
   return {nights:Math.max(base,festive),festive:festive>base?festive:0};
 }
 // A sailing's minimum: the rules matching its regions, route and activity (smallest wins), raised for Christmas/New Year.
@@ -198,7 +202,7 @@ function windowOffered(win, place, filters={}, regions=[], boat={}) {
   if(place==null&&regions.length)return regions.some(r=>windowOffered(win,r.members,filters,regions,boat));
   // A window over Christmas or New Year must hold at least a 7-night festive booking (one holiday; both need 14).
   const festive=festiveMinimum(win.start,win.end||`${+win.start.slice(0,4)+2}-12-31`)?FESTIVE_NIGHTS.one:0;
-  if(booking==='cabins'||win.nights<Math.max(minNightsFor(place,regions),festive,bucket?.min??0))return false;
+  if(booking==='cabins'||win.nights<Math.max(minNightsFor(place,regions,windowPort(win)),festive,bucket?.min??0))return false;
   if(place==null)return true;
   const at=boatRegion(win,{...boat,regions});
   return at?regionsAt(place,regions).some(r=>r.id===at):[win.before,win.after].some(v=>v?.locations&&inPlace(v,place));
@@ -208,6 +212,7 @@ const fitsFilters=(trip,{booking=null,length=null}={})=>{const bucket=LENGTH_BUC
 // `busy` = every voyage, any status (one boat: a sailing anywhere takes the day); `drydocks` = [{start,end}];
 // `filters` = the list's chips, so a filtered list and the calendar colour the same days (amendment C);
 // `regions` = the map's regions, for each region's minimum nights.
+const taken=t=>t.status==='booked'||t.status==='tentative';
 function dayStatus(trips, location, key, today=dateKey(), {busy=trips, drydocks=[], filters={}, regions=[], movements=[], ports={}}={}) {
   if(key<today) return 'unavailable';
   const on=t=>t.start<=key&&t.end>=key;
@@ -215,11 +220,15 @@ function dayStatus(trips, location, key, today=dateKey(), {busy=trips, drydocks=
   if(!busy.some(on)&&!trips.some(on))return windowOffered(freeWindow(key,today,{trips,busy,drydocks}),location,filters,regions,{movements,ports})?'open':'unavailable';
   // A hold or booking wins over an overlapping available record: red 'booked' (owner 6 Nov: booked CMS trips show red).
   // Anything else that takes the day (dry dock, a sailing under way, the boat away on an open trip) is 'unavailable' = On request.
-  const taken=t=>t.status==='booked'||t.status==='tentative';
   const here=scoped(trips,location).filter(on);
   if(here.some(taken))return 'booked';
   if(here.length&&here.every(t=>t.status==='available'&&t.start>=today)&&here.some(t=>fitsFilters(t,filters)))return 'available';
   return trips.some(t=>on(t)&&taken(t))||busy.some(t=>on(t)&&taken(t))?'booked':'unavailable';
+}
+// The trip that makes a 'booked' day red: one held here, else the one taking the boat elsewhere (one boat).
+function heldBy(trips, location, key, {busy=trips}={}) {
+  const on=t=>t.start<=key&&t.end>=key&&taken(t);
+  return scoped(trips,location).find(on)||trips.find(on)||busy.find(on)||null;
 }
 const bookableDay=status=>status==='available'||status==='open';
 // Months a visitor can browse: the current month through December of the year after the last scheduled trip.
@@ -497,7 +506,7 @@ const passingVoyages=movements=>movements.filter(m=>m.type==='passing')
   .map(m=>({start:m.start,end:m.end,route:`${m.from} - ${m.to}`,status:'passing',locations:[]}));
 // Every trip, any status and with or without map destinations, for the boat marker, busy days and free windows.
 const voyagesFromRows=rows=>rows.map(row=>{const {start,end}=cmsDates(row,()=>{});
-  return {start,end,route:row.route||'',status:cmsStatus(row.status),locations:rowLocations(row)};}).filter(v=>v.start&&v.end&&v.route);
+  return {start,end,route:row.route||'',stops:row.stops||'',activity:row.activity||'',status:cmsStatus(row.status),locations:rowLocations(row)};}).filter(v=>v.start&&v.end&&v.route);
 
 // ---- Undecided Kudanil defaults (MAP-LOGIC.md). Change here, nowhere else.
 // Display names, the ONE place for every region, destination and port name on the page (owner, 2 Dec 2026: consistent
@@ -523,9 +532,13 @@ const portsLine=ids=>ids?.length?`Ports: ${ids.map(id=>{const a=PORT_AIRPORTS[id
 // Labuan Bajo (Mariza's route "Bajo - Kupang").
 const DISPLAY_NAMES=[[/\b(?:the\s+)?mentawais?\b(?!\s+(?:islands|and\s+outer))/gi,NAMES.mentawai],[/(?<!labuan\s)\bbajo\b/gi,'Labuan Bajo']];
 // Guest-facing words for each dayStatus (6 Nov wording rule: never "dry dock").
-const DAY_WORDS={available:'Available',open:'Available',booked:'Unavailable',unavailable:'Inquiry only',drydock:'Inquiry only'};
+const DAY_WORDS={available:'Available',open:'Available',booked:'Booked',unavailable:'Inquiry only',drydock:'Inquiry only'};
 const BOOKING_LABELS={charter:'Private charter',cabins:'Cabins'};
 const LENGTH_BUCKETS=[{id:'short',label:'Up to 7 nights',max:7},{id:'mid',label:'8 to 10 nights',min:8,max:10},{id:'long',label:'11+ nights',min:11}];
+// A red day names its trip (owner item 10, 10 Dec 2026): "Booked: Savu Sea & Sumba Surf, 10–22 Apr 2027". The trip's name is
+// its CMS stops + activity, as staff title it on the site; dates in the cards' format.
+const tripName=t=>displayName([t.stops||t.route,t.activity].filter(Boolean).join(' '));
+const bookedLine=t=>t?`${DAY_WORDS.booked}: ${tripName(t)}, ${datesLabel(t.start,t.end)}`:DAY_WORDS.booked;
 const OPEN_ENTRY_TITLE='Available for private charter';
 // The one button of an empty month or a free window (meeting 24 Nov 2026: obvious, replaces "No charters").
 const GET_IN_TOUCH='Get in touch to plan your next adventure';
@@ -603,7 +616,7 @@ function scheduleEntries(trips, options={}, today=dateKey(), extra={}) {
   const open=w=>{const {nights,before,after}=freeWindow(w.start,today,{trips,...extra});
     const region=boatRegion({...w,before,after},{movements:extra.movements,ports:extra.ports,regions:extra.regions||[]});
     // The region's minimum; the festive minimum belongs to the dates a guest picks (stayMinimum), not to the whole window.
-    const minNights=region?regionMinNights(region):MIN_NIGHTS_DEFAULT;
+    const minNights=region?regionMinNights(region,windowPort({before,after})):MIN_NIGHTS_DEFAULT;
     return {kind:'open',state:'available',...w,days:dayNumber(w.end)-dayNumber(w.start)+1,dates:datesLabel(w.start,w.end),title:OPEN_ENTRY_TITLE,region,minNights,
       nights,near:[...new Set([before,after].flatMap(v=>v?.locations||[]))]};};
   return [...filterSailings(trips,options,today).sailings.map(trip=>({kind:'sailing',state:isOpen(trip)?'available':'booked',start:trip.start,end:trip.end,trip})),
@@ -786,11 +799,11 @@ const filterChips=id=>`<button type="button" class="ke-filters-toggle" data-filt
 const BOOKING_HELP='Private charter: the whole yacht for your party. Cabins: a cabin on a hosted expedition.';
 const backGlyph='<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M8 1.5 3.5 6 8 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const calendarGlyph='<svg class="ke-cal-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
-// Guests see three states: Available, Unavailable (a booked or held trip, red: owner 10 Dec 2026) and Inquiry only; dry dock
+// Guests see three states: Available, Booked (a booked or held trip, red: owner 10 Dec 2026) and Inquiry only; dry dock
 // days wear "Inquiry only" (owner 6 Nov: never say dry dock on the calendar).
 // Lead with what is available (owner, 2 Dec 2026): the key names green only; other days are plain and say why on hover or tap.
 // Two small swatches beside the month name, no sample numbers (owner 3 Dec 2026: "keep the legend like it was previously").
-const legend='<div class="ke-legend"><span><i class="available"></i>Available</span><span><i class="booked"></i>Unavailable</span><span><i class="inquiry"></i>Inquiry only</span></div>';
+const legend=`<div class="ke-legend"><span><i class="available"></i>Available</span><span><i class="booked"></i>${DAY_WORDS.booked}</span><span><i class="inquiry"></i>Inquiry only</span></div>`;
 // The month calendar (2 Dec 2026, owner: bring the calendar back; pattern ported from Airbnb's listing calendar): month left,
 // the key beside it (its own row under the month when the panel is narrow), arrows, then the grid.
 const calendarFrame=(id,grid)=>`<div class="ke-calendar-top"><h3 class="ke-month" aria-live="polite"></h3>${legend}
@@ -1523,7 +1536,7 @@ async function mountCharterMap(root,options={}) {
         if(cell.outside)return '<span class="ke-rday-pad" aria-hidden="true"></span>';
         const tone=look(cell);
         const tint=tone==='available'||tone==='booked'?tone:'',classes=['ke-rday',cell.past?'past':tint||'inquiry',cell.key===today&&'is-today',tint&&look(cells[i-1])===tint&&'run-l',tint&&look(cells[i+1])===tint&&'run-r'].filter(Boolean).join(' ');
-        const word=dayWords[cell.status],label=`${shortDate(cell.key)}${cell.past?'':`, ${word}`}`,title=cell.past?'':` title="${word[0].toUpperCase()}${word.slice(1)}"`;
+        const word=cell.held?bookedLine(cell.held):dayWords[cell.status],label=escapeHTML(`${shortDate(cell.key)}${cell.past?'':`, ${word}`}`),title=cell.past?'':` title="${escapeHTML(word[0].toUpperCase()+word.slice(1))}"`;
         if(menu&&cell.past)return `<span class="${classes}" data-key="${cell.key}" aria-label="${label}"><span>${cell.day}</span></span>`;
         return `<button type="button" class="${classes}" data-key="${cell.key}" data-day="${cell.key}" data-state="${cell.status}"${title} ${cell.past?'disabled':''} aria-pressed="false" aria-label="${label}"><span>${cell.day}</span></button>`;
       }).join('');
@@ -1548,7 +1561,8 @@ async function mountCharterMap(root,options={}) {
     $('.ke-range [data-step="-1"]').disabled=monthIndex(rangeMonth)<=Math.max(monthIndex(bounds.min),monthIndex({year:+today.slice(0,4),month:+today.slice(5,7)-1}));
     $('.ke-range [data-step="1"]').disabled=monthIndex(rangeMonth)>=monthIndex(bounds.max);
     calToggle.setAttribute('aria-expanded',String(calendarOpen));$('.ke-calendar-body').hidden=!calendarOpen;
-    const cells=monthCells(rangeMonth.year,rangeMonth.month,trips,idsOf(placeId()),today,calInfo()).map(cell=>({...cell,past:cell.key<today}));
+    const ids=idsOf(placeId()),cells=monthCells(rangeMonth.year,rangeMonth.month,trips,ids,today,calInfo())
+      .map(cell=>({...cell,past:cell.key<today,held:cell.status==='booked'&&cell.key>=today?heldBy(trips,ids,cell.key,calInfo()):null}));
     const grid=$('.ke-range-grid');grid.innerHTML=dateGrid(cells,today,true);
     selection=range.from?[range.from,range.to||range.from]:pickedDay?[pickedDay,pickedDay]:[null];paintBand(grid,...selection);
   }
@@ -1568,7 +1582,7 @@ async function mountCharterMap(root,options={}) {
   function nextAvailable() {
     for(let i=monthIndex(rangeMonth)+1,last=monthIndex(monthRange(trips,null).max);i<=last;i++){
       const month={year:Math.floor(i/12),month:i%12},hit=summaryFor({...listOptions(),from:null,to:null,month,showBooked:false}).entries.find(e=>e.state==='available');
-      if(hit)return {month,dates:hit.dates??hit.trip.dates};
+      if(hit)return {month,dates:hit.dates??hit.trip.dates,window:hit.kind==='open'?hit:null};
     }
     return null;
   }
@@ -1612,19 +1626,20 @@ async function mountCharterMap(root,options={}) {
   }
   // The enquiry names the region only where the boat is (next to a voyage there); elsewhere it is a wish, never a claim (B).
   function openEnquiry(entry,id) {
-    const region=id&&lookup[id],here=!region||entry.near.some(l=>region.members.includes(l));
+    const region=id&&lookup[id],here=!region?.members||entry.near.some(l=>region.members.includes(l));
     return here?{destinationName:region?region.name:'Indonesia',range:entry.dates}:{destinationName:'Indonesia',range:entry.dates,wish:region.name};
   }
   // A tapped day without a sailing never closes the door (owner 6 Nov): no "unavailable", only an invitation to the team.
   const fullDate=key=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(`${key}T00:00:00Z`));
   // After a first tap: one quiet line with that day's state (only when it is not available) and the minimum stay.
-  const minStay=()=>minNightsFor(idsOf(placeId()),regions);
+  const pickPort=()=>pickedDay&&windowPort(freeWindow(pickedDay,dateKey(),{trips,...dayInfo}));
+  const minStay=()=>minNightsFor(idsOf(placeId()),regions,pickPort());
   // A refused last day (shorter than stayMinimum) names the rule it broke in the caption, then clears.
   let refused=null;
   function dayCaption(id,key) {
-    const status=dayStatus(trips,idsOf(id),key,dateKey(),calInfo()),state=status==='available'||status==='open'?'':` is ${dayWords[status]}`;
+    const status=dayStatus(trips,idsOf(id),key,dateKey(),calInfo()),state=status==='booked'?`. ${bookedLine(heldBy(trips,idsOf(id),key,calInfo()))}`:status==='available'||status==='open'?'':` is ${dayWords[status]}`;
     const rule=!refused?`Choose your last day (minimum ${minStay()} nights).`:`${refused.festive===14?'Over Christmas and New Year the minimum stay is 14 nights':refused.festive?`Over Christmas or New Year the minimum stay is ${refused.nights} nights`:`The minimum stay is ${refused.nights} nights`}. Choose a later last day.`;
-    return `<p class="ke-day-caption" role="status">${escapeHTML(fullDate(key))}${state}. ${rule}</p>`;
+    return `<p class="ke-day-caption" role="status">${escapeHTML(fullDate(key)+state)}. ${rule}</p>`;
   }
   const listDates=entries=>{const shown=entries.slice(0,3).map(e=>e.dates),more=entries.length-shown.length;
     return more?`${shown.join(', ')} and ${more} more`:shown.length>1?`${shown.slice(0,-1).join(', ')} and ${shown.at(-1)}`:shown[0];};
@@ -1642,7 +1657,7 @@ async function mountCharterMap(root,options={}) {
     // Nothing available in the month on screen: one positive step to the next available dates, and the team (owner, 2 Dec 2026:
     // never lead with "booked" or "on request").
     const touch=`<a class="ke-book ke-get-in-touch" href="${contactHref({destinationName:name,range:null})}" target="_blank" rel="noopener">${GET_IN_TOUCH}</a>`;
-    const ahead=nextAvailable(),aheadButton=ahead?`<button type="button" class="ke-next-btn" data-find-month="${ahead.month.year}-${ahead.month.month}">Next available: ${escapeHTML(ahead.dates)}</button>`:'';
+    const ahead=nextAvailable(),aheadButton=ahead?`<button type="button" class="ke-next-btn" data-find-month="${ahead.month.year}-${ahead.month.month}"${ahead.window?` data-from="${ahead.window.start}" data-to="${ahead.window.end}"`:''}>Next available: ${escapeHTML(ahead.dates)}</button>`:'';
     // Picked dates carry the panel's one enquiry above; only the step to the next available dates may follow.
     if(range.from)return aheadButton&&`<div class="ke-next">${aheadButton}</div>`;
     // The boat is free this month but in another region: say where (a link to that region, same month), and offer a private
@@ -1689,24 +1704,24 @@ async function mountCharterMap(root,options={}) {
     // Phones: the month's next available entry, not the picked dates', so picking dates never moves the calendar under the finger.
     const feature=(monthly?summaryFor({ids:idsOf(id),month:rangeMonth,...filters,showBooked}).entries:all).find(e=>e.kind==='open'||e.state==='available');
     renderFeature(feature,id);
-    if(!summary.entries.length)html+=emptyState(id,title);
+    // The booked toggle heads its own row after everything available, and booked cards unfold below it, so the button never
+    // moves when they open or close (owner item 12, 10 Dec 2026). The available part is the same in both states.
+    const open=listed.filter(e=>e.state!=='booked'),bookedEntries=listed.filter(e=>e.state==='booked');
+    const entryHtml=(e,month)=>{const card=e.kind==='open'?openCard(e,id):tripCard(e.trip,id);
+      // The entry above the calendar is not repeated in the phone list (CSS hides [data-featured] there).
+      return month+(feature&&e.kind===feature.kind&&e.start===feature.start?card.replace('<article','<article data-featured'):card);};
+    const listOf=entries=>{let last='';return entries.map(e=>{const m=dated?'':monthName({year:+e.start.slice(0,4),month:+e.start.slice(5,7)-1}),head=m&&m!==last?`<h3 class="ke-month-h">${m}</h3>`:'';if(m)last=m;return entryHtml(e,head);}).join('');};
+    if(!summary.entries.some(e=>e.state!=='booked'))html+=emptyState(id,title);
     else{
       // All dates: the sailing count (free dates have their own entry at the end); a month or picked dates: the full headline.
       if(summary.sailings||!dated)html+=`<div class="ke-list-head"><p>${escapeHTML(dated?summary.headline:sailingsLabel(summary.sailings))}</p></div>`;
-      // Booked sailings (only when asked for) follow under their own heading, so the month headings never run backwards.
-      let last='',booking=false;
-      html+=listed.map(e=>{
-        const bookedHead=e.state==='booked'&&!booking?(booking=true,last='',`<p class="ke-booked-h">Booked trips</p>`):'';
-        const m=dated?'':monthName({year:+e.start.slice(0,4),month:+e.start.slice(5,7)-1}),head=bookedHead+(m&&m!==last?`<h3 class="ke-month-h">${m}</h3>`:'');
-        if(m)last=m;const card=e.kind==='open'?openCard(e,id):tripCard(e.trip,id);
-        // The entry above the calendar is not repeated in the phone list (CSS hides [data-featured] there).
-        return head+(feature&&e.kind===feature.kind&&e.start===feature.start?card.replace('<article','<article data-featured'):card);}).join('');
+      html+=listOf(open);
       if(!dated&&windows.length)html+=`<div class="ke-day-note ke-open-sum"><p class="ke-day-note-title">${OPEN_ENTRY_TITLE}</p>
         <p>Kudanil Explorer is ${listed.length?'also ':''}free on ${windows.length===1?'one more set of dates':`${windows.length} more sets of dates`}${listed.length?' between and after these trips':''}.</p>
         <div class="ke-note-actions"><button type="button" class="ke-text-btn" data-show-month>See them month by month</button>
         <a class="ke-day-note-link" href="${contactHref({destinationName:region?name:'Indonesia',range:null})}" target="_blank" rel="noopener">Enquire about a private charter</a></div></div>`;
     }
-    if(booked)html+=`<button type="button" class="ke-booked-toggle" data-toggle-booked aria-pressed="${showBooked}">${showBooked?'Hide booked trips':`Show booked trips (${booked})`}</button>`;
+    if(booked)html+=`<div class="ke-booked-h"><button type="button" class="ke-booked-toggle" data-toggle-booked aria-expanded="${showBooked}">${showBooked?'Hide booked trips':`Show booked trips (${booked})`}</button></div>`+(showBooked?listOf(bookedEntries):'');
     $('.ke-schedule-list').innerHTML=html;highlightVisits(null);
   }
   // Phones: the month's next available entry sits above the calendar at every snap point, one element (owner 3 Dec 2026: the
@@ -1885,7 +1900,8 @@ async function mountCharterMap(root,options={}) {
     const el=event.target.closest('[data-go-region],[data-find-month],[data-clear-range],[data-charter-view],[data-show-month],[data-filter],[data-clear-filters],[data-toggle-booked],[data-filters-toggle]');if(!el)return;
     const d=el.dataset;
     if(d.goRegion){enterRegion(d.goRegion);return;}
-    if(d.findMonth){const [year,month]=d.findMonth.split('-').map(Number);browseMonth({year,month});$('.ke-range [data-step="1"]').focus({preventScroll:true});return;}
+    // A free window is picked as dates (owner item 11): the press always shows its dates and enquiry, even on the month on screen.
+    if(d.findMonth){const [year,month]=d.findMonth.split('-').map(Number);if(d.from)setRange(d.from,d.to);else browseMonth({year,month});$('.ke-range [data-step="1"]').focus({preventScroll:true});return;}
     if('clearRange' in d){setRange(null);return;}
     if(d.charterView){setView(d.charterView);return;}
     if('showMonth' in d){setView('month');$('.ke-schedule-scroll').scrollTop=0;return;}
@@ -1898,7 +1914,7 @@ async function mountCharterMap(root,options={}) {
   // Airbnb-style range: the first tap is the first day, a later tap at least the minimum stay away is the last day (the list and
   // the enquiry then carry those dates), any other tap starts again from that day.
   // A last day the tap accepts: at least the place's minimum stay after the first day. The hover preview asks the same question.
-  const stayRule=key=>stayMinimum(pickedDay,key,idsOf(placeId()),regions);
+  const stayRule=key=>stayMinimum(pickedDay,key,idsOf(placeId()),regions,pickPort());
   const endsStay=key=>Boolean(pickedDay&&!range.from&&key>pickedDay&&(Date.parse(key)-Date.parse(pickedDay))/864e5>=stayRule(key).nights);
   on($('.ke-range-grid'),'click',event=>{
     const day=event.target.closest('[data-day]');if(!day)return;const key=day.dataset.day;
