@@ -62,6 +62,7 @@
 .ke .ke-place-crumb{display:block;min-width:0;height:auto;overflow:hidden;text-overflow:ellipsis;line-height:calc(var(--ctl) - 8px)}.ke .ke-place-crumb[hidden]{display:none}
 .ke[data-place] .ke-region-toggle .ke-chevron{display:none}
 .ke-crumb-sep{flex:none;color:var(--ink-2)}
+.ke .ke-nav>.ke-crumb:first-child{flex-shrink:0}
 .ke-region-menu{position:relative;min-width:0}
 .ke .ke-region-toggle{max-width:100%}
 .ke-region-current{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
@@ -185,7 +186,7 @@
   text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:var(--hair)}
 /* inline-block: the parent's underline does not reach the arrow (Fable review 19). */
 .ke .ke-expedition::after{content:'\2197';display:inline-block;margin-left:6px}
-.ke-region-intro{display:block}
+.ke-region-intro,.ke-region-ports{display:block}
 .ke-filtered-line{display:flex;gap:6px;align-items:baseline;color:var(--ink-2)}
 /* Tools row: the period switch (segmented, pressed half is white on linen, never solid navy) and one Filters button. */
 .ke-availability-controls{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2);padding:0 var(--pad);border-block:var(--hair) solid var(--line)}
@@ -234,9 +235,10 @@
 .ke-legend span{display:flex;align-items:center;gap:6px;white-space:nowrap}
 .ke-legend i{display:inline-block;width:14px;height:10px;border-radius:2px}
 .ke-legend .available{background:var(--ok-bg);box-shadow:inset 0 0 0 1px var(--ok-mark)}
+.ke-legend .booked{background:var(--busy-bg);box-shadow:inset 0 0 0 1px var(--busy-mark)}
 .ke-legend .inquiry{background:var(--white);box-shadow:inset 0 0 0 1px var(--navy-20)}
-/* A panel too narrow for month, key and arrows on one line: the key takes one quiet row under the month name. */
-@container (max-width:420px){.ke .ke-legend{order:1;flex-basis:100%;margin:var(--sp-1) 0 0}}
+/* A panel too narrow for month, the three-swatch key and arrows on one line: the key takes one quiet row under the month name. */
+@container (max-width:520px){.ke .ke-legend{order:1;flex-basis:100%;margin:var(--sp-1) 0 0}}
 .ke-range-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
 .ke-weekday{color:var(--ink-2);font-size:var(--fs-micro);line-height:24px;text-align:center}
 .ke .ke-rday,.ke .ke-rday-pad{display:grid;height:40px}
@@ -246,6 +248,7 @@
 .ke .ke-rday.run-l>span{margin-left:0;border-top-left-radius:0;border-bottom-left-radius:0}
 .ke .ke-rday.run-r>span{margin-right:0;border-top-right-radius:0;border-bottom-right-radius:0}
 .ke .ke-rday.available>span{background:var(--ok-bg);color:var(--ok)}
+.ke .ke-rday.booked>span{background:var(--busy-bg);color:var(--busy)}
 /* Muted, still 4.5:1 on white (#5a7186). */
 .ke .ke-rday.past>span,.ke .ke-rday:disabled>span{background:transparent;color:var(--navy-20)}
 .ke .ke-rday.is-today>span{font-weight:600}
@@ -387,9 +390,12 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
   .ke-schedule-bar::before{content:'';position:absolute;left:50%;top:6px;width:36px;height:4px;margin-left:-18px;border-radius:2px;background:var(--navy-20)}
   .ke-schedule-bar-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .ke-schedule-bar-count{color:var(--ink-2);font:400 var(--fs)/1.2 var(--micro);text-align:right;white-space:nowrap}
+  /* The region's ports (Raja Ampat & Papua), in the count's words style under it. */
+  .ke-sheet-ports:not([hidden]){display:block;margin:-6px 20px var(--sp-3);color:var(--ink-2);font:400 var(--fs)/1.2 var(--micro)}
   .ke-schedule-bar .ke-chevron{transform:rotate(180deg)}.ke-schedule-bar[aria-expanded=true] .ke-chevron{transform:none}
   /* The region's expedition: a secondary text link right under the name (F), open or closed. */
-  .ke .ke-sheet-head .ke-expedition-peek:not([hidden]){justify-self:start;display:inline-flex;align-items:center;min-height:var(--touch);margin:-10px 20px 0;padding:0;border:0;background:transparent;color:var(--navy);text-transform:none;letter-spacing:0;text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:var(--hair)}
+  .ke .ke-sheet-head .ke-expedition-peek:not([hidden]){justify-self:start;display:inline-flex;align-items:center;min-height:var(--touch);margin:-10px 20px 0;padding:0;border:0;background:transparent;color:var(--navy);text-transform:none;letter-spacing:0;text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:var(--hair);
+    white-space:normal;text-align:left;line-height:1.35;max-width:calc(100% - 40px)}
   .ke .ke-menu-line .ke-expedition{display:none}
   /* The month's next trip, above the calendar at every snap point (v1.4.2, owner 3 Dec 2026: no jump on opening). One element:
      peek and half show its row (photo, dates, nights and type in plain words); open unfolds port and actions under it and tints
