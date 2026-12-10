@@ -55,11 +55,12 @@
 .ke .ke-crumb{display:inline-flex;align-items:center;gap:var(--sp-2);min-width:0;height:calc(var(--ctl) - 8px);padding:0 var(--sp-2);border:0;border-radius:var(--r);background:transparent;color:var(--navy);
   font:500 var(--fs)/1 var(--micro);letter-spacing:.02em;white-space:nowrap;transition:background-color var(--dur) var(--ease-out)}
 .ke .ke-crumb svg{width:9px;height:9px;flex:none}
-.ke .ke-crumb[aria-current]{cursor:default}.ke .ke-crumb[aria-current] svg{display:none}
+.ke .ke-crumb[aria-current]{cursor:default}.ke .ke-crumb[aria-current] svg{visibility:hidden}
 .ke .ke-place-crumb{display:block;min-width:0;height:auto;overflow:hidden;text-overflow:ellipsis;line-height:calc(var(--ctl) - 8px)}.ke .ke-place-crumb[hidden]{display:none}
 .ke[data-place] .ke-region-toggle .ke-chevron{display:none}
 .ke-crumb-sep{flex:none;color:var(--ink-2)}
-.ke .ke-nav>.ke-crumb:first-child{flex-shrink:0}
+/* "Indonesia" hangs its back-glyph slot into the gutter: its words sit on the page edge in both views and its box never changes (item 15). */
+.ke .ke-nav>.ke-crumb:first-child{flex-shrink:0;margin-left:calc(-9px - var(--sp-2))}
 .ke-region-menu{position:relative;min-width:0}
 .ke .ke-region-toggle{max-width:100%}
 .ke-region-current{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
@@ -229,7 +230,7 @@
    calendar day, still a button (owner 3 Dec: no dots). Past days are muted. The key beside the month name: two small swatches. ---- */
 .ke-range{container-type:inline-size}
 .ke-calendar-top{flex-wrap:wrap}
-.ke .ke-legend{display:flex;gap:var(--sp-3);margin:0 auto 0 var(--sp-3);color:var(--ink-2);font-size:var(--fs-micro);line-height:1.2}
+.ke .ke-legend{display:flex;gap:var(--sp-3);margin:0 0 0 var(--sp-3);color:var(--ink-2);font-size:var(--fs-micro);line-height:1.2}
 .ke-legend span{display:flex;align-items:center;gap:6px;white-space:nowrap}
 .ke-legend i{display:inline-block;width:14px;height:10px;border-radius:2px}
 .ke-legend .available{background:var(--ok-bg);box-shadow:inset 0 0 0 1px var(--ok-mark)}
@@ -317,7 +318,7 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
 /* Booked sailings: hidden by default. The toggle heads its own row after the available list and the cards unfold below it,
    so it never moves when they open or close (owner item 12, 10 Dec 2026). */
 /* A quiet text control, left aligned, 44px tall (Fable review 12); the heading wears the available heading's style. */
-.ke .ke-booked-toggle{display:flex;align-items:center;min-height:var(--touch);padding:0;border:0;background:transparent;color:var(--navy);font:500 var(--fs)/1 var(--micro);
+.ke .ke-booked-toggle{display:flex;align-items:center;width:100%;min-height:var(--touch);padding:0;border:0;background:transparent;color:var(--navy);font:500 var(--fs)/1 var(--micro);
   text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:var(--hair);transition:color var(--dur) var(--ease-out)}
 .ke .ke-booked-h{margin-top:var(--sp-6);padding-top:var(--sp-2);border-top:var(--hair) solid var(--navy-40);color:var(--navy);font:500 var(--fs)/1.45 var(--micro)}
 .ke .ke-trip.is-booked .ke-trip-actions{grid-template-columns:auto;justify-content:start}
@@ -372,6 +373,7 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
   .ke{--gutter:16px;--drawer-width:100%;--side:0px;--pad:16px}
   .ke-nav{left:16px;top:calc(var(--ke-header,0px) + 8px);max-width:calc(100% - 32px)}
   .ke .ke-crumb{padding:0 8px}
+  .ke .ke-nav>.ke-crumb:first-child{margin-left:-8px;padding-left:3px;gap:4px}
   .ke-region-options{min-width:min(290px,calc(100vw - 32px))}
   /* Indonesia view: the helper line only (the page title stays for screen readers); region names sit on the map. */
   .ke-intro{left:16px;right:16px;top:calc(var(--ke-header,0px) + 8px + var(--ctl));max-width:none}
@@ -427,6 +429,8 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
   /* Free dates: open, the row becomes the green free-dates card; its edge sits outside the row, so the text never moves. */
   .ke .ke-feature-open{grid-template-columns:minmax(0,1fr);margin-inline:calc(var(--sp-3) * -1);padding-inline:var(--sp-3);border-radius:var(--r-lg)}
   .ke[data-schedule=open] .ke-feature-open{background-color:var(--ok-bg)}
+  /* A picked or hovered trip tints its card past the text edge; the feature keeps its own inner padding then, or its buttons widen, re-wrap and the calendar under it jumps. */
+  .ke .ke-feature.is-match,.ke .ke-feature.is-visiting{padding-inline:var(--sp-3)}
   /* The list under the calendar does not repeat it; the bar already says how many trips the month has. */
   .ke .ke-schedule-list [data-featured],.ke[data-feature] .ke-list-head{display:none}
   .ke-schedule-head{padding:var(--sp-3) var(--pad) 0}.ke-schedule h2,.ke .ke-collapse,.ke .ke-expand{display:none}
@@ -452,6 +456,8 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
 .ke .ke-rday,.ke .ke-rday-pad{height:40px}
 .ke .ke-rday{font-size:14px}
 .ke .ke-range .ke-month{margin-right:0}
+/* Controls never move (owner item 15, 10 Dec 2026): the arrows are a pair pinned to the row's right edge, so "July" vs "February" never slides them from under the pointer. */
+.ke .ke-calendar-arrow[data-step="-1"]{margin-left:auto}
 /* Empty month and free windows: green like their days, one solid button that cannot be missed (meeting 24 Nov). */
 .ke .ke-open{margin:var(--sp-3) 0;padding:var(--sp-5) var(--sp-4) var(--sp-4);border-radius:var(--r-lg);background:var(--ok-bg)}
 .ke .ke-open h4{margin:0;color:var(--navy);font:500 18px/1.25 var(--deck)}
@@ -467,6 +473,8 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
   .ke .ke-schedule-bar{grid-template-columns:minmax(0,1fr) auto;row-gap:2px}
   .ke .ke-schedule-bar-title{white-space:normal;text-wrap:balance}
   .ke .ke-schedule-bar-count{grid-column:1;grid-row:2;text-align:left}
+  /* A month with nothing open has no count; its line stays, so the bar keeps its height and the calendar below never jumps. */
+  .ke .ke-schedule-bar-count:empty::before{content:"\a0"}
   .ke .ke-schedule-bar .ke-chevron{grid-column:2;grid-row:1/span 2}}
 
 /* ---- Free map (2 Dec 2026): zoom buttons and "whole view" on desktop, bottom right of the map; phones pinch, so only the

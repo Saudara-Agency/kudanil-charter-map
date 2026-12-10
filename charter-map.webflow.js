@@ -1705,8 +1705,9 @@ async function mountCharterMap(root,options={}) {
     const all=dated?summary.entries:summary.entries.filter(e=>e.kind==='sailing'),windows=summary.entries.filter(e=>e.kind==='open');
     // Picked dates already say the dates and carry the enquiry, so the free-dates card steps aside (Fable review 13).
     const listed=range.from?all.filter(e=>e.kind!=='open'):all;
-    // Phones: the month's next available entry, not the picked dates', so picking dates never moves the calendar under the finger.
-    const feature=(monthly?summaryFor({ids:idsOf(id),month:rangeMonth,...filters,showBooked}).entries:all).find(e=>e.kind==='open'||e.state==='available');
+    // Phones: the place's next available entry from today, not the month's or the picked dates': it sits above the calendar, so
+    // stepping months or picking dates never resizes it and the month arrows stay under the finger (owner item 15, 10 Dec 2026).
+    const feature=summaryFor({ids:idsOf(id),...filters,showBooked}).entries.find(e=>e.kind==='open'||e.state==='available');
     renderFeature(feature,id);
     // The booked toggle heads its own row after everything available, and booked cards unfold below it, so the button never
     // moves when they open or close (owner item 12, 10 Dec 2026). The available part is the same in both states.
@@ -1905,7 +1906,8 @@ async function mountCharterMap(root,options={}) {
     const d=el.dataset;
     if(d.goRegion){enterRegion(d.goRegion);return;}
     // A free window is picked as dates (owner item 11): the press always shows its dates and enquiry, even on the month on screen.
-    if(d.findMonth){const [year,month]=d.findMonth.split('-').map(Number);if(d.from)setRange(d.from,d.to);else browseMonth({year,month});$('.ke-range [data-step="1"]').focus({preventScroll:true});return;}
+    // A trip month drops dates picked elsewhere, or the list kept showing them under the new month (s31: the button came back, moved).
+    if(d.findMonth){const [year,month]=d.findMonth.split('-').map(Number);if(d.from)setRange(d.from,d.to);else{setRange(null,null,false,true);browseMonth({year,month});}$('.ke-range [data-step="1"]').focus({preventScroll:true});return;}
     if('clearRange' in d){setRange(null);return;}
     if(d.charterView){setView(d.charterView);return;}
     if('showMonth' in d){setView('month');$('.ke-schedule-scroll').scrollTop=0;return;}
