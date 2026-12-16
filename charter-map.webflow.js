@@ -297,10 +297,12 @@ function regionGlow(ids, {view, activeRegion=null, hovered=null, lit=[]}) {
   return Object.fromEntries(ids.map(id=>[id,view!=='world'?(id===activeRegion?.35:0):id===hovered?1:lit.includes(id)?.45:0]));
 }
 // Contact form prefill (kudanil.com/contact reads `interest` and `message`, see contact-prefill.js).
-// Cabins are sold on a hosted expedition (the form's "Hosted Expedition"); the message keeps the card's word "cabins".
+// `interest` is the form option's exact text (owner 16 Dec 2026): Private Charter, Cruise & Dive Cabin or Surf Cabin.
+// A cabin is a Surf Cabin on a surf-only trip or in the Mentawais; the message keeps the card's word "cabins".
 // `wish`: a region the visitor looks at while the boat is elsewhere; the message names it as a wish, not where the boat is.
 function contactLink(base, {trip=null, destinationName, range=null, wish=null}) {
-  const interest=trip?.type==='cabin'?'Hosted Expedition':'Private Charter';
+  const surf=t=>/surf/i.test(t.activity)&&!/dive/i.test(t.activity)||Boolean(t.locations?.includes('mentawai'));
+  const interest=trip?.type!=='cabin'?'Private Charter':surf(trip)?'Surf Cabin':'Cruise & Dive Cabin';
   const message=trip
     ? `Hello, I'm interested in ${trip.type==='cabin'?'cabins on the':'the'} ${trip.dates} ${trip.type==='cabin'?'hosted expedition':'private charter'} in ${destinationName} (${displayName(trip.route)}, ${trip.nights} nights).${range?` My selected travel dates are ${range}.`:''}`
     : wish?`Hello, I'm interested in a private charter${range?` around ${range}`:''}, ideally in ${wish}.`
@@ -445,14 +447,14 @@ function cmsDate(value) {
 // CMS "Trip statuses": Available For Charter / Available For Cabin Booking / Booked.
 const cmsStatus=value=>/booked/i.test(value)?'booked':/tentative/i.test(value)?'tentative':/available/i.test(value)?'available':'unavailable';
 const dayKey=n=>new Date(n*864e5).toISOString().slice(0,10);
-// One short date range everywhere (owner, 2 Dec 2026: "simplify it"): "1–31 Dec 2027", "30 Oct – 11 Nov 2027",
-// "28 Dec 2027 – 4 Jan 2028", "5 Dec 2026".
+// The one date range of the page (owner, 2 Dec 2026 "simplify it"; 16 Dec: always a spaced dash): "14 – 24 Feb 2027",
+// "26 Feb – 8 Mar 2027", "28 Dec 2026 – 4 Jan 2027", "5 Dec 2026".
 function datesLabel(start, end=start) {
   if(!start||!end)return '';
   const f=(key,opts)=>new Intl.DateTimeFormat('en-GB',{...opts,timeZone:'UTC'}).format(new Date(`${key}T00:00:00Z`));
   const sameYear=start.slice(0,4)===end.slice(0,4),sameMonth=sameYear&&start.slice(5,7)===end.slice(5,7);
   if(start===end)return f(start,{day:'numeric',month:'short',year:'numeric'});
-  if(sameMonth)return `${+start.slice(8)}–${f(end,{day:'numeric',month:'short',year:'numeric'})}`;
+  if(sameMonth)return `${+start.slice(8)} – ${f(end,{day:'numeric',month:'short',year:'numeric'})}`;
   return `${f(start,{day:'numeric',month:'short',...(sameYear?{}:{year:'numeric'})})} – ${f(end,{day:'numeric',month:'short',year:'numeric'})}`;
 }
 // shortcut: the CMS has no Kaimana, Forgotten Islands, Mentawai outer islands or Halmahera locations yet, so trips naming them get
@@ -535,7 +537,7 @@ const DISPLAY_NAMES=[[/\b(?:the\s+)?mentawais?\b(?!\s+(?:islands|and\s+outer))/g
 const DAY_WORDS={available:'Available',open:'Available',booked:'Booked',unavailable:'Inquiry only',drydock:'Inquiry only'};
 const BOOKING_LABELS={charter:'Private charter',cabins:'Cabins'};
 const LENGTH_BUCKETS=[{id:'short',label:'Up to 7 nights',max:7},{id:'mid',label:'8 to 10 nights',min:8,max:10},{id:'long',label:'11+ nights',min:11}];
-// A red day names its trip (owner item 10, 10 Dec 2026): "Booked: Savu Sea & Sumba Surf, 10–22 Apr 2027". The trip's name is
+// A red day names its trip (owner item 10, 10 Dec 2026): "Booked: Savu Sea & Sumba Surf, 10 – 22 Apr 2027". The trip's name is
 // its CMS stops + activity, as staff title it on the site; dates in the cards' format.
 const tripName=t=>displayName([t.stops||t.route,t.activity].filter(Boolean).join(' '));
 const bookedLine=t=>t?`${DAY_WORDS.booked}: ${tripName(t)}, ${datesLabel(t.start,t.end)}`:DAY_WORDS.booked;
@@ -683,22 +685,23 @@ const LOCATIONS = [
 // West to east. Names and anchors match kudanil.com/bespoke-expeditions.
 // A region with one member opens that destination directly.
 // cameraScale multiplies the fitted regional zoom (below 1 frames the region farther out).
+// `ports`: the line under the region title, most-used trip ends first (CMS trips, 16 Dec 2026, revisions/2026-12-16-mariza-feedback/
+// ports.md; Mariza to confirm); trip cards keep each trip's own port.
 // `image`: the region's hero photo from kudanil.com/bespoke-expeditions, resized to 1040px for the schedule sidebar banners.
 const REGIONS = [
   {id:'mentawai-islands', anchor:'mentawai-islands',
-   x:7.68, y:48.84, label:'right', cameraScale:.85, members:['banyak-islands','nias','telo','mentawai','bengkulu'], image:'region-mentawai.jpg'},
+   x:7.68, y:48.84, label:'right', cameraScale:.85, members:['banyak-islands','nias','telo','mentawai','bengkulu'], ports:['padang'], image:'region-mentawai.jpg'},
   // Region pins sit on open water beside their islands (tools/region-pin-sea.mjs) so the bronze hover never merges with bronze land.
   // .72 framing was tuned with Sumba in the group.
   // Kupang and Alor joined from Banda (owner, 10 Dec 2026).
   {id:'komodo-beyond', anchor:'komodo-beyond',
-   x:52.60, y:66.40, label:'top', cameraScale:.85, members:['sumbawa','komodo','labuan-bajo','sumba','kupang','alor'], image:'region-komodo.jpg'},
+   x:52.60, y:66.40, label:'top', cameraScale:.85, members:['sumbawa','komodo','labuan-bajo','sumba','kupang','alor'], ports:['tambolaka','kupang','labuan-bajo'], image:'region-komodo.jpg'},
   {id:'banda-spice-island', anchor:'banda-spice-island',
    // Banda sits in the Banda Sea south of Seram and Raja Ampat on the Bird's Head, far enough apart to stay separate on phones.
    // Holds Halmahera and the Forgotten Islands (Wetar to Watubela) since 2 Dec 2026 (Kudanil: 4 destinations); Kupang and Alor
    // moved to Beyond Komodo, Halmahera, Morotai and Ternate got pins (owner, 10 Dec 2026).
    // Member order = pin priority where pins would overlap: Ternate first (owner, 10 Dec 2026: Ternate must show on phones).
-   x:70.18, y:61.34, label:'bottom', cameraScale:1, members:['ternate','morotai','halmahera','buru-island','seram-island','bandaneira','wetar','romang-island','damar-island','serua-island','manuk-island','watubela'], image:'region-banda.jpg'},
-  // `ports`: the line under the region title (owner, 10 Dec 2026); trip cards keep each trip's own port.
+   x:70.18, y:61.34, label:'bottom', cameraScale:1, members:['ternate','morotai','halmahera','buru-island','seram-island','bandaneira','wetar','romang-island','damar-island','serua-island','manuk-island','watubela'], ports:['kupang','kaimana'], image:'region-banda.jpg'},
   {id:'raja-ampat-papua', anchor:'raja-ampat-papua',
    x:77.73, y:35.88, label:'top', cameraScale:.8, members:['sorong','waigeo','raja-ampat','misool','kaimana'], ports:['sorong','kaimana'], image:'region-raja.jpg'},
 ].map(named);
@@ -926,7 +929,7 @@ async function mountCharterMap(root,options={}) {
       <div class="ke-zoom" role="group" aria-label="Map zoom">
         <button type="button" class="ke-zoom-btn" data-zoom="2" aria-label="Zoom in"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v10M2 7h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
         <button type="button" class="ke-zoom-btn" data-zoom=".5" aria-label="Zoom out"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-        <button type="button" class="ke-zoom-btn ke-recentre" data-recentre aria-label="Back to all of Indonesia" title="Back to all of Indonesia" inert><svg viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="3.5"/><path d="M7 1.5V4M7 10v2.5M1.5 7H4M10 7h2.5"/></g></svg></button>
+        <button type="button" class="ke-zoom-btn ke-recentre" data-recentre aria-label="Show all of Indonesia" title="Show all of Indonesia" inert><svg viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="3.5"/><path d="M7 1.5V4M7 10v2.5M1.5 7H4M10 7h2.5"/></g></svg></button>
       </div>
     </div>
     <aside class="ke-schedule" aria-labelledby="${titleId}">
@@ -1205,14 +1208,15 @@ async function mountCharterMap(root,options={}) {
     const p=pane(),art=LAND_BOUNDS,scale=p.width/(art[1].x-art[0].x);
     return centeredCamera({x:(art[0].x+art[1].x)/2,y:(art[0].y+art[1].y)/2},scale,p);
   }
-  // After any move ends: names, pins and boat are placed for the new framing, and the recentre button shows if the map moved.
+  // After any move ends: names, pins and boat are placed for the new framing, and the recentre button shows unless the map
+  // already shows all of Indonesia.
   function rest(viewMove=false) {
     // A region view the guest moved becomes the region it now shows (PAN-REGIONS-SPEC): at rest only, never mid-gesture.
     if(free&&view==='region'&&camera.scale>=ownDetail(activeRegion))follow();
     // The recentre button first: pins and names then keep clear of it (2 Dec: a pin sat under it at 768). It keeps its slot
     // when idle (inert, faded), so + and - never move under the pointer (owner image 36).
-    const home=homeCamera(),area=pane(),a=unproject(paneCenter(area),camera),b=unproject(paneCenter(area),home);
-    $('[data-recentre]').inert=opening||Math.abs(Math.log(camera.scale/home.scale))<.05&&Math.hypot(a.x-b.x,a.y-b.y)*camera.scale<24;
+    const home=worldCamera(),area=pane(),a=unproject(paneCenter(area),camera),b=unproject(paneCenter(area),home);
+    $('[data-recentre]').inert=opening||view==='world'&&Math.abs(Math.log(camera.scale/home.scale))<.05&&Math.hypot(a.x-b.x,a.y-b.y)*camera.scale<24;
     plan(camera,viewMove);markers.forEach(m=>setOn(m,m.target));planBoat();
   }
   // The open region gives way to the one whose pins sit nearest the middle of the resting map (regionInView, 0.8 hysteresis).
@@ -1306,7 +1310,9 @@ async function mountCharterMap(root,options={}) {
     free=true;fly(clampCamera(zoomAt(camera,at,scale),pane(),l),{anchor:at,duration:220});
   },{passive:false});
   root.querySelectorAll('[data-zoom]').forEach(button=>on(button,'click',()=>zoomBy(Number(button.dataset.zoom))));
-  on($('[data-recentre]'),'click',()=>{free=false;fly(homeCamera());});
+  // "Show all of Indonesia" (Mariza 15 Dec, owner 16 Dec): from a region or destination it is the "Indonesia" crumb; on the
+  // Indonesia view it only undoes the guest's pan or zoom.
+  on($('[data-recentre]'),'click',()=>{if(view!=='world'){goWorld();return;}free=false;fly(worldCamera());});
   function reveal(element,delay=0) {
     if(reduced.matches)return;
     element.getAnimations().forEach(a=>a.cancel());
@@ -1460,9 +1466,6 @@ async function mountCharterMap(root,options={}) {
     $('.ke-region-current').textContent=activeRegion?lookup[activeRegion].name:'Choose a region';
     regionToggle.setAttribute('aria-label',activeRegion?`Region: ${lookup[activeRegion].name}. Choose another region`:'Choose a region');
     regionOptions.forEach(option=>option.toggleAttribute('aria-current',option.dataset.regionOption===activeRegion));
-    // Recentre returns to homeCamera(): the open region's own view, or all of Indonesia (Mariza 15 Dec read it as fullscreen).
-    const recentre=$('[data-recentre]'),recentreLabel=view==='world'?'Back to all of Indonesia':`Back to ${lookup[activeRegion].name} view`;
-    recentre.setAttribute('aria-label',recentreLabel);recentre.title=recentreLabel;
     if(view!=='world')hovered=null;
     renderGlow();
     status.textContent=view==='world'?'Showing all regions':`Showing ${lookup[activeRegion].name}`;

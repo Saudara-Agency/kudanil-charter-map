@@ -41,7 +41,8 @@
   border:var(--hair) solid var(--navy-40);border-radius:var(--r);background:var(--white);color:var(--navy);font:500 var(--fs)/1.2 var(--micro);letter-spacing:.02em;text-align:center;text-decoration:none;white-space:nowrap;
   transition:background-color var(--dur) var(--ease-out),color var(--dur) var(--ease-out),border-color var(--dur) var(--ease-out),transform .16s var(--ease-out)}
 .ke .ke-expedition,.ke .ke-book{border-color:var(--navy);background:var(--navy);color:var(--white)}
-.ke .ke-text-btn,.ke .ke-day-note-link,.ke .ke-clear-range,.ke .ke-route-link{display:inline;padding:0 0 2px;border:0;background:linear-gradient(currentColor,currentColor) 0 100%/100% var(--hair) no-repeat;color:var(--navy);font:500 var(--fs)/1.35 var(--micro);text-align:left;text-decoration:none;cursor:pointer}
+/* The drawn underline sits ~2px under the baseline, like text-underline-offset:2px (Mariza 15 Dec: it cut into the line below). */
+.ke .ke-text-btn,.ke .ke-day-note-link,.ke .ke-clear-range,.ke .ke-route-link{display:inline;padding:0;border:0;background:linear-gradient(currentColor,currentColor) 0 calc(100% - .2em)/100% var(--hair) no-repeat;color:var(--navy);font:500 var(--fs)/1.35 var(--micro);text-align:left;text-decoration:none;cursor:pointer}
 .ke .ke-route-link{font-weight:400;background-image:linear-gradient(var(--navy-40),var(--navy-40))}
 .ke .ke-next-title .ke-route-link{font:inherit}
 /* Site `.btn-txt-wrap`: the label rolls up to an identical copy on hover. Forma's caps overshoot a 1em line box, so the copy waits .35em below. */
@@ -133,9 +134,9 @@
 .ke .ke-island:active .ke-pin{scale:.94}
 .ke .ke-island[aria-expanded=true] .ke-pin,.ke-anchor[data-visit] .ke-island .ke-pin{border-color:var(--navy);background:var(--navy)}
 .ke .ke-island .ke-marker-label{color:var(--navy);font:500 15px/1.2 var(--micro);letter-spacing:.005em;cursor:pointer}
-.ke .ke-island[aria-expanded=true] .ke-marker-label{text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:var(--hair)}
+.ke .ke-island[aria-expanded=true] .ke-marker-label{text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:var(--hair)}
 @media(hover:hover) and (pointer:fine){.ke .ke-island:hover .ke-pin{border-color:var(--navy);background:var(--navy)}
-  .ke .ke-island:hover .ke-marker-label{text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:var(--hair)}}
+  .ke .ke-island:hover .ke-marker-label{text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:var(--hair)}}
 /* A hovered or tapped sailing card: its islands (or, on the overview, its regions) stand out, the rest step back. */
 .ke-markers[data-highlighting] .ke-anchor:not([data-visit]){opacity:.35}
 .ke .ke-anchor[data-visit] .ke-island .ke-marker-label{font-weight:600}
@@ -182,7 +183,7 @@
 .ke-menu-line{display:grid;gap:var(--sp-2);padding:0 var(--pad) var(--sp-4);color:var(--ink-2)}
 .ke-boat-line{color:var(--ink-2);font-size:var(--fs-micro)}
 .ke .ke-menu-line .ke-expedition{justify-self:start;min-height:0;padding:0 0 2px;border:0;border-radius:0;background:transparent;color:var(--navy);text-transform:none;letter-spacing:0;white-space:normal;text-align:left;
-  text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:var(--hair)}
+  text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:var(--hair)}
 /* inline-block: the parent's underline does not reach the arrow (Fable review 19). */
 .ke .ke-expedition::after{content:'\2197';display:inline-block;margin-left:6px}
 .ke-region-intro,.ke-region-ports{display:block}
@@ -202,7 +203,7 @@
 .ke-when-year{flex:none;align-self:center;margin-bottom:16px;padding:0 2px 0 var(--sp-2);color:var(--bronze-ink);font:500 11px/1 var(--micro);letter-spacing:.08em}
 .ke .ke-filters-toggle{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:var(--touch);padding:0 0 0 var(--sp-3);border:0;border-left:var(--hair) solid var(--line);border-radius:0;background:transparent;color:var(--navy);font:500 var(--fs)/1 var(--micro);white-space:nowrap;
   transition:background-color var(--dur) var(--ease-out),border-color var(--dur) var(--ease-out),transform .16s var(--ease-out)}
-.ke .ke-filters-toggle[aria-expanded=true]{text-decoration:underline;text-underline-offset:4px}
+.ke .ke-filters-toggle[aria-expanded=true]{text-decoration:underline;text-underline-offset:2px}
 .ke-filters-count{font-variant-numeric:tabular-nums}
 .ke-filters{display:none;flex:1 0 100%;gap:var(--sp-3);padding:var(--sp-2) 0 var(--sp-4)}
 .ke-availability-controls[data-filters-open] .ke-filters{display:grid}
@@ -262,7 +263,7 @@
 button.ke-rday:active:not(:disabled)>span{scale:.94}
 /* After a first tap: one quiet line (the day's state if it is not available, and the minimum stay). */
 .ke .ke-day-caption{margin:0 0 var(--sp-6);color:var(--ink-2);font-size:var(--fs-micro);line-height:1.45}
-.ke .ke-day-caption .ke-day-note-link{white-space:nowrap}
+.ke .ke-day-caption .ke-day-note-link{display:inline-block;white-space:nowrap}
 /* Picked dates: the dates and nights, Clear, and the enquiry carrying them. */
 .ke-dates{display:grid;gap:var(--sp-3);margin-bottom:var(--sp-4)}
 .ke .ke-dates .ke-dates-line{margin:0}
@@ -319,7 +320,7 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
    so it never moves when they open or close (owner item 12, 10 Dec 2026). */
 /* A quiet text control, left aligned, 44px tall (Fable review 12); the heading wears the available heading's style. */
 .ke .ke-booked-toggle{display:flex;align-items:center;width:100%;min-height:var(--touch);padding:0;border:0;background:transparent;color:var(--navy);font:500 var(--fs)/1 var(--micro);
-  text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:var(--hair);transition:color var(--dur) var(--ease-out)}
+  text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:var(--hair);transition:color var(--dur) var(--ease-out)}
 .ke .ke-booked-h{margin-top:var(--sp-6);padding-top:var(--sp-2);border-top:var(--hair) solid var(--navy-40);color:var(--navy);font:500 var(--fs)/1.45 var(--micro)}
 .ke .ke-trip.is-booked .ke-trip-actions{grid-template-columns:auto;justify-content:start}
 .ke .ke-booked-h+.ke-month-h{margin-top:var(--sp-3)}
@@ -345,7 +346,7 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
   .ke .ke-when-chip:not([aria-pressed=true]):hover{box-shadow:inset 0 -2px 0 var(--navy-20)}
   .ke .ke-chip:not([aria-pressed=true]):hover,.ke .ke-cal-toggle:hover{background:var(--cream);border-color:var(--navy-40)}
   .ke .ke-booked-toggle:hover{color:var(--ink-2)}
-  .ke .ke-filters-toggle:hover{text-decoration:underline;text-underline-offset:4px}
+  .ke .ke-filters-toggle:hover{text-decoration:underline;text-underline-offset:2px}
   .ke .ke-collapse:hover{background:var(--navy);border-color:var(--navy);color:var(--white)}
   .ke .ke-expand:hover{background:var(--navy);border-color:var(--navy);color:var(--white)}
   .ke .ke-text-btn:hover,.ke .ke-day-note-link:hover,.ke .ke-clear-range:hover{color:var(--ink-2)}
@@ -396,7 +397,7 @@ button.ke-rday:active:not(:disabled)>span{scale:.94}
   .ke-sheet-ports:not([hidden]){display:block;margin:-6px 20px var(--sp-3);color:var(--ink-2);font:400 var(--fs)/1.2 var(--micro)}
   .ke-schedule-bar .ke-chevron{transform:rotate(180deg)}.ke-schedule-bar[aria-expanded=true] .ke-chevron{transform:none}
   /* The region's expedition: a secondary text link right under the name (F), open or closed. */
-  .ke .ke-sheet-head .ke-expedition-peek:not([hidden]){justify-self:start;display:inline-flex;align-items:center;min-height:var(--touch);margin:-10px 20px 0;padding:0;border:0;background:transparent;color:var(--navy);text-transform:none;letter-spacing:0;text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:var(--hair);
+  .ke .ke-sheet-head .ke-expedition-peek:not([hidden]){justify-self:start;display:inline-flex;align-items:center;min-height:var(--touch);margin:-10px 20px 0;padding:0;border:0;background:transparent;color:var(--navy);text-transform:none;letter-spacing:0;text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:var(--hair);
     white-space:normal;text-align:left;line-height:1.35;max-width:calc(100% - 40px)}
   .ke .ke-menu-line .ke-expedition{display:none}
   /* The month's next trip, above the calendar at every snap point (v1.4.2, owner 3 Dec 2026: no jump on opening). One element:
