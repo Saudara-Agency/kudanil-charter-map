@@ -25,11 +25,10 @@ const paneCenter=pane=>({x:pane.x+pane.width/2,y:pane.y+pane.height/2});
 // The region a resting map shows (owner, 3 Dec 2026: "pan to Beyond Komodo, it shows there"). `regions` = [{id, points}] in
 // screen px. A region wins only with a point inside the pane (less `inset`) and its nearest point within `ratio` of the active
 // region's nearest point to the pane centre: the ratio is the hysteresis, so a map resting on a border never flips back.
-// `pan` (optional, one per point): how far the map must still move to bring that point to the middle, used as its distance.
-// Where the art edge holds the camera it is shorter than the screen distance (10 Dec 2026: Labuan Bajo could never reach
-// the middle of a Banda view at 1440, so Buru always stayed nearer and the region never switched).
+// Distances are on screen, so the name always matches the pins in the middle (16 Dec r4: a "how far the map can still pan"
+// distance let Beyond Komodo win while dragged against the art's south edge with Banda's pins in the middle).
 function regionInView(regions,pane,active,ratio=.8,inset=24) {
-  const c=paneCenter(pane),near=r=>Math.min(...(r.pan||r.points.map(q=>Math.hypot(q.x-c.x,q.y-c.y))));
+  const c=paneCenter(pane),near=r=>Math.min(...r.points.map(q=>Math.hypot(q.x-c.x,q.y-c.y)));
   const inside=q=>q.x>=pane.x+inset&&q.x<=pane.x+pane.width-inset&&q.y>=pane.y+inset&&q.y<=pane.y+pane.height-inset;
   const own=regions.find(r=>r.id===active),limit=ratio*(own?near(own):Infinity);
   const best=regions.filter(r=>r.id!==active&&r.points.some(inside)).map(r=>({id:r.id,d:near(r)})).sort((a,b)=>a.d-b.d)[0];
@@ -1219,24 +1218,25 @@ async function mountCharterMap(root,options={}) {
     // when idle (inert, faded), so + and - never move under the pointer (owner image 36).
     const home=worldCamera(),area=pane(),a=unproject(paneCenter(area),camera),b=unproject(paneCenter(area),home);
     $('[data-recentre]').inert=opening||view==='world'&&Math.abs(Math.log(camera.scale/home.scale))<.05&&Math.hypot(a.x-b.x,a.y-b.y)*camera.scale<24;
-    plan(camera,viewMove);markers.forEach(m=>setOn(m,m.target));planBoat();
+    place(viewMove);
   }
+  function place(viewMove=false){plan(camera,viewMove);markers.forEach(m=>setOn(m,m.target));planBoat();}
   // A moved region view at its detail zoom, or the Indonesia view zoomed in to where destinations show (owner 16 Dec r3).
   const followable=()=>free&&camera.scale>=(view==='region'?ownDetail(activeRegion):nearScale());
   // The open region (none on Indonesia) gives way to the one whose pins sit nearest the middle of the map (regionInView,
   // 0.8 hysteresis). A selected destination keeps its region while its pin is still in sight.
   function follow(live=false) {
-    const area=pane(),l=limits(),panLeft=q=>{const to=clampCamera(centeredCamera(mapPoint(q),camera.scale,area),area,l);return Math.hypot(to.x-camera.x,to.y-camera.y);};
-    const id=regionInView(regions.map(r=>({id:r.id,points:regionPoints(r.id).map(q=>project(mapPoint(q),camera)),pan:regionPoints(r.id).map(panLeft)})),area,activeRegion);
+    const area=pane(),id=regionInView(regions.map(r=>({id:r.id,points:regionPoints(r.id).map(q=>project(mapPoint(q),camera))})),area,activeRegion);
     if(id===activeRegion)return;
     if(noteFor){const q=project(mapPoint(noteFor.point),camera);if(q.x>=area.x&&q.x<=area.x+area.width&&q.y>=area.y&&q.y<=area.y+area.height)return;closeNote(false);}
     handoff(id,live);
   }
   // What the region switcher does, minus the flight, the sheet move and the focus move: the camera stays in the guest's hand.
   // Month, picked dates, booked toggle, filters, sidebar and sheet snap point are kept. Mid-gesture (`live`) the names swap
-  // without the fade, which would strobe under the finger, and the URL waits for rest().
+  // without the fade, which would strobe under the finger, and the URL waits for rest(); the pins switch with the name
+  // (owner 16 Dec r4), once per switch (the 0.8 hysteresis keeps that rare at a border).
   function handoff(id,live=false) {
-    view='region';activeRegion=id;if(!live)saveRegion();resetPlace();updateChrome();
+    view='region';activeRegion=id;if(!live)saveRegion();resetPlace();updateChrome();if(live)place();
     if(!live)root.querySelectorAll('.ke-region-current,.ke-sheet-head,.ke-schedule-scroll').forEach(el=>el.animate([{opacity:0},{opacity:1}],{duration:200,easing:'cubic-bezier(.23,1,.32,1)'}));
   }
   // The URL follows the region: a region reached from Indonesia pushes one entry (Back = Indonesia), a switch replaces it.
