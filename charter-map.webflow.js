@@ -926,7 +926,7 @@ async function mountCharterMap(root,options={}) {
       <div class="ke-zoom" role="group" aria-label="Map zoom">
         <button type="button" class="ke-zoom-btn" data-zoom="2" aria-label="Zoom in"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v10M2 7h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
         <button type="button" class="ke-zoom-btn" data-zoom=".5" aria-label="Zoom out"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-        <button type="button" class="ke-zoom-btn ke-recentre" data-recentre aria-label="Show the whole view again" inert><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M1.5 5V1.5H5M9 1.5h3.5V5M12.5 9v3.5H9M5 12.5H1.5V9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button type="button" class="ke-zoom-btn ke-recentre" data-recentre aria-label="Back to all of Indonesia" title="Back to all of Indonesia" inert><svg viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="3.5"/><path d="M7 1.5V4M7 10v2.5M1.5 7H4M10 7h2.5"/></g></svg></button>
       </div>
     </div>
     <aside class="ke-schedule" aria-labelledby="${titleId}">
@@ -1460,6 +1460,9 @@ async function mountCharterMap(root,options={}) {
     $('.ke-region-current').textContent=activeRegion?lookup[activeRegion].name:'Choose a region';
     regionToggle.setAttribute('aria-label',activeRegion?`Region: ${lookup[activeRegion].name}. Choose another region`:'Choose a region');
     regionOptions.forEach(option=>option.toggleAttribute('aria-current',option.dataset.regionOption===activeRegion));
+    // Recentre returns to homeCamera(): the open region's own view, or all of Indonesia (Mariza 15 Dec read it as fullscreen).
+    const recentre=$('[data-recentre]'),recentreLabel=view==='world'?'Back to all of Indonesia':`Back to ${lookup[activeRegion].name} view`;
+    recentre.setAttribute('aria-label',recentreLabel);recentre.title=recentreLabel;
     if(view!=='world')hovered=null;
     renderGlow();
     status.textContent=view==='world'?'Showing all regions':`Showing ${lookup[activeRegion].name}`;
