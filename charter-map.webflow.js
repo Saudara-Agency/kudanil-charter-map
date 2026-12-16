@@ -1163,6 +1163,8 @@ async function mountCharterMap(root,options={}) {
       const decay=(hard.x!==raw.x||hard.y!==raw.y?.85:.998)**dt;
       fling.raw={...raw,x:raw.x+fling.v.x*dt,y:raw.y+fling.v.y*dt};fling.v={x:fling.v.x*decay,y:fling.v.y*decay};camera=elasticCamera(fling.raw,area,fling.lim);
       if(Math.hypot(fling.v.x,fling.v.y)<.02){const lim=fling.lim;fling=null;settle(lim);}}
+    // Mid drag, pinch, fling or zoom the place names follow the map live, once per frame (owner 16 Dec r3).
+    if((gesture||fling||flight?.free)&&followable())follow(true);
     draw();
     if(flight||fling)schedule();
   }
@@ -1211,29 +1213,36 @@ async function mountCharterMap(root,options={}) {
   // After any move ends: names, pins and boat are placed for the new framing, and the recentre button shows unless the map
   // already shows all of Indonesia.
   function rest(viewMove=false) {
-    // A region view the guest moved becomes the region it now shows (PAN-REGIONS-SPEC): at rest only, never mid-gesture.
-    if(free&&view==='region'&&camera.scale>=ownDetail(activeRegion))follow();
+    // A map the guest moved becomes the region it now shows (PAN-REGIONS-SPEC); the URL catches up here, at rest.
+    if(followable())follow();saveRegion();
     // The recentre button first: pins and names then keep clear of it (2 Dec: a pin sat under it at 768). It keeps its slot
     // when idle (inert, faded), so + and - never move under the pointer (owner image 36).
     const home=worldCamera(),area=pane(),a=unproject(paneCenter(area),camera),b=unproject(paneCenter(area),home);
     $('[data-recentre]').inert=opening||view==='world'&&Math.abs(Math.log(camera.scale/home.scale))<.05&&Math.hypot(a.x-b.x,a.y-b.y)*camera.scale<24;
     plan(camera,viewMove);markers.forEach(m=>setOn(m,m.target));planBoat();
   }
-  // The open region gives way to the one whose pins sit nearest the middle of the resting map (regionInView, 0.8 hysteresis).
-  // A selected destination keeps its region while its pin is still in sight.
-  function follow() {
+  // A moved region view at its detail zoom, or the Indonesia view zoomed in to where destinations show (owner 16 Dec r3).
+  const followable=()=>free&&camera.scale>=(view==='region'?ownDetail(activeRegion):nearScale());
+  // The open region (none on Indonesia) gives way to the one whose pins sit nearest the middle of the map (regionInView,
+  // 0.8 hysteresis). A selected destination keeps its region while its pin is still in sight.
+  function follow(live=false) {
     const area=pane(),l=limits(),panLeft=q=>{const to=clampCamera(centeredCamera(mapPoint(q),camera.scale,area),area,l);return Math.hypot(to.x-camera.x,to.y-camera.y);};
     const id=regionInView(regions.map(r=>({id:r.id,points:regionPoints(r.id).map(q=>project(mapPoint(q),camera)),pan:regionPoints(r.id).map(panLeft)})),area,activeRegion);
     if(id===activeRegion)return;
     if(noteFor){const q=project(mapPoint(noteFor.point),camera);if(q.x>=area.x&&q.x<=area.x+area.width&&q.y>=area.y&&q.y<=area.y+area.height)return;closeNote(false);}
-    handoff(id);
+    handoff(id,live);
   }
   // What the region switcher does, minus the flight, the sheet move and the focus move: the camera stays in the guest's hand.
-  // Month, picked dates, booked toggle, filters, sidebar and sheet snap point are kept; no history entry (Back = Indonesia).
-  function handoff(id) {
-    history.replaceState({...history.state,keRegion:id},'',urlFor(id));
-    activeRegion=id;resetPlace();updateChrome();
-    root.querySelectorAll('.ke-region-current,.ke-sheet-head,.ke-schedule-scroll').forEach(el=>el.animate([{opacity:0},{opacity:1}],{duration:200,easing:'cubic-bezier(.23,1,.32,1)'}));
+  // Month, picked dates, booked toggle, filters, sidebar and sheet snap point are kept. Mid-gesture (`live`) the names swap
+  // without the fade, which would strobe under the finger, and the URL waits for rest().
+  function handoff(id,live=false) {
+    view='region';activeRegion=id;if(!live)saveRegion();resetPlace();updateChrome();
+    if(!live)root.querySelectorAll('.ke-region-current,.ke-sheet-head,.ke-schedule-scroll').forEach(el=>el.animate([{opacity:0},{opacity:1}],{duration:200,easing:'cubic-bezier(.23,1,.32,1)'}));
+  }
+  // The URL follows the region: a region reached from Indonesia pushes one entry (Back = Indonesia), a switch replaces it.
+  function saveRegion() {
+    const saved=history.state?.keRegion||null;if(view!=='region'||saved===activeRegion)return;
+    history[saved?'replaceState':'pushState']({...history.state,keRegion:activeRegion},'',urlFor(activeRegion));
   }
   // Back inside the bounds after a drag, pinch or fling: a short ease-out, no bounce (the rubber band already said "edge").
   function settle(limitsAtStart=limits()) {
@@ -1278,6 +1287,7 @@ async function mountCharterMap(root,options={}) {
     if(pointers.size){beginGesture('pan');return;}
     const g=gesture;gesture=null;delete root.dataset.dragging;
     if(g.mode==='press'){
+      saveRegion(); // a tap that caught a fling ends the move without a rest()
       // Double-tap zooms in (touch; a mouse uses dblclick). Never on a pin, which answers the first tap.
       const now=event.timeStamp,at={x:event.clientX-g.r.left,y:event.clientY-g.r.top},pin=event.target.closest?.('.ke-marker');
       if(event.pointerType==='touch'&&!pin&&lastTap&&now-lastTap.t<300&&Math.hypot(at.x-lastTap.x,at.y-lastTap.y)<30){lastTap=null;zoomBy(2,at);}
@@ -1837,7 +1847,8 @@ async function mountCharterMap(root,options={}) {
     closeRegionMenu();closeNote();
     if(view==='region'&&activeRegion===id){free=false;fly(regionCamera(id));return;}
     if(!fromHistory&&history.state?.keSheet){closeSheet(()=>enterRegion(id));return;}
-    if(!fromHistory)history[view==='world'?'pushState':'replaceState']({...history.state,keRegion:id,keSheet:false},'',urlFor(id));
+    // From the saved entry, not `view`: a region named mid-gesture is not in the history yet.
+    if(!fromHistory)history[history.state?.keRegion?'replaceState':'pushState']({...history.state,keRegion:id,keSheet:false},'',urlFor(id));
     // Phones: the map flies to the region above a half-open sheet, so its calendar is already in reach.
     setSheet(isPhone()?'half':'closed');root.dataset.moving='true';resetPlace();view='region';activeRegion=id;free=false;
     updateChrome();fly(regionCamera(id),{view:true});
