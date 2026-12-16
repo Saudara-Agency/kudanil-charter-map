@@ -524,7 +524,7 @@ const RATES_LINE='Contact us for rates';
 const PORT_AIRPORTS={
   'sorong':{name:'Sorong',code:'SOQ'},'kaimana':{name:'Kaimana',code:'KNG'},'kupang':{name:'Kupang',code:'KOE'},
   'tambolaka':{name:'Tambolaka',code:'TMC'},'padang':{name:'Padang',code:'PDG'},'ambon':{name:'Ambon',code:'AMQ'},
-  'labuan bajo':{name:'Labuan Bajo',code:'LBJ'},
+  'labuan bajo':{name:'Labuan Bajo',code:'LBJ'},'sumbawa':{name:'Sumbawa',code:'SWQ'},
 };
 // A region's ports line under its title (owner, 10 Dec 2026: Raja Ampat & Papua lists Sorong and Kaimana), from port pin ids.
 const portsLine=ids=>ids?.length?`Ports: ${ids.map(id=>{const a=PORT_AIRPORTS[id.replace(/-/g,' ')];return a?`${a.name} (${a.code})`:NAMES[id]||id;}).join(', ')}`:'';
@@ -694,13 +694,13 @@ const REGIONS = [
   // .72 framing was tuned with Sumba in the group.
   // Kupang and Alor joined from Banda (owner, 10 Dec 2026).
   {id:'komodo-beyond', anchor:'komodo-beyond',
-   x:52.60, y:66.40, label:'top', cameraScale:.85, members:['sumbawa','komodo','labuan-bajo','sumba','kupang','alor'], ports:['tambolaka','kupang','labuan-bajo'], image:'region-komodo.jpg'},
+   x:52.60, y:66.40, label:'top', cameraScale:.85, members:['sumbawa','komodo','labuan-bajo','sumba','kupang','alor'], ports:['tambolaka','kupang','labuan-bajo','sumbawa'], image:'region-komodo.jpg'},
   {id:'banda-spice-island', anchor:'banda-spice-island',
    // Banda sits in the Banda Sea south of Seram and Raja Ampat on the Bird's Head, far enough apart to stay separate on phones.
    // Holds Halmahera and the Forgotten Islands (Wetar to Watubela) since 2 Dec 2026 (Kudanil: 4 destinations); Kupang and Alor
    // moved to Beyond Komodo, Halmahera, Morotai and Ternate got pins (owner, 10 Dec 2026).
    // Member order = pin priority where pins would overlap: Ternate first (owner, 10 Dec 2026: Ternate must show on phones).
-   x:70.18, y:61.34, label:'bottom', cameraScale:1, members:['ternate','morotai','halmahera','buru-island','seram-island','bandaneira','wetar','romang-island','damar-island','serua-island','manuk-island','watubela'], ports:['kupang','kaimana'], image:'region-banda.jpg'},
+   x:70.18, y:61.34, label:'bottom', cameraScale:1, members:['ternate','morotai','halmahera','buru-island','seram-island','bandaneira','wetar','romang-island','damar-island','serua-island','manuk-island','watubela'], ports:['kupang','ambon','kaimana'], image:'region-banda.jpg'},
   {id:'raja-ampat-papua', anchor:'raja-ampat-papua',
    x:77.73, y:35.88, label:'top', cameraScale:.8, members:['sorong','waigeo','raja-ampat','misool','kaimana'], ports:['sorong','kaimana'], image:'region-raja.jpg'},
 ].map(named);
